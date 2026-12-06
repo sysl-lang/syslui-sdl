@@ -289,8 +289,7 @@ private drive(s: &Script)
 
             if !cl.over then return
 
-            s.client = None
-
+            // Each step reads the finished client before the next request replaces it.
             if s.step == 1
                 s.snapshot_status = status_of(cl)
                 s.click = click_of(from_utf8_lossy(body_bytes(cl)), "save")
@@ -310,6 +309,7 @@ private drive(s: &Script)
 
                 s.dot = (d.r, d.g, d.b)
                 s.far = (f.r, f.g, f.b)
+                s.client = None
                 stop()
         None ->
             if s.step != 0 then return
