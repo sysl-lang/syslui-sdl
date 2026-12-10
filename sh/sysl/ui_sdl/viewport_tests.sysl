@@ -22,7 +22,7 @@ private can_use_gpu(test: string) -> bool
         Ok(out) -> out.text.starts_with("Aqua")
         Err(e) -> false
 
-    if !here then print(s"skipped outside the desktop session: ${test}")
+    if !here then println(s"skipped outside the desktop session: ${test}")
     here
 end can_use_gpu
 

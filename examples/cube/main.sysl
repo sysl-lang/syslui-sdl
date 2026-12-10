@@ -221,9 +221,9 @@ main(args: []string) -> Result[unit, string]
     val n = spent.read()
 
     if n.frames > 0
-        print(s"${n.frames} frames at ${view.rect().w}x${view.rect().h} viewport pixels")
-        print(s"interval ${n.seconds * 1000.0 / real(n.frames)} ms")
-        print(s"interface ${ms(n.ui, n.frames)} ms, upload ${ms(n.upload, n.frames)} ms, 3D ${ms(n.gpu, n.frames)} ms, present ${ms(n.present, n.frames)} ms")
+        println(s"${n.frames} frames at ${view.rect().w}x${view.rect().h} viewport pixels")
+        println(s"interval ${n.seconds * 1000.0 / real(n.frames)} ms")
+        println(s"interface ${ms(n.ui, n.frames)} ms, upload ${ms(n.upload, n.frames)} ms, 3D ${ms(n.gpu, n.frames)} ms, present ${ms(n.present, n.frames)} ms")
 
     Ok(())
 end main

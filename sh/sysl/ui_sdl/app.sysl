@@ -188,7 +188,7 @@ private take_shot(renderer: &Renderer)
 
     val written = renderer.read_pixels().and_then(s -> s.convert(PixelFormat.Argb8888)).map(s -> png_of(s, file))
 
-    if written != Some(true) then print(s"the frame could not be written to ${file}: ${error()}")
+    if written != Some(true) then println(s"the frame could not be written to ${file}: ${error()}")
 end take_shot
 
 // The SDL surface as a PNG, through PlutoVG's encoder: both hold ARGB32, row by row. Forced opaque,
