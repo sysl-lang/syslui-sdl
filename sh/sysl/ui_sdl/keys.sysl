@@ -1,7 +1,7 @@
 module sh.sysl.ui_sdl
 
 import sh.sysl.ui.{Key, Press}
-import sh.sysl.sdl3.{SCANCODE_BACKSPACE, SCANCODE_DELETE,
+import sh.sysl.sdl3.{KMOD_ALT, KMOD_CTRL, KMOD_GUI, SCANCODE_BACKSPACE, SCANCODE_DELETE,
                      SCANCODE_LEFT, SCANCODE_RIGHT, SCANCODE_UP, SCANCODE_DOWN, SCANCODE_HOME,
                      SCANCODE_END, SCANCODE_RETURN, SCANCODE_TAB, SCANCODE_ESCAPE, SCANCODE_INSERT,
                      SCANCODE_PAGEUP, SCANCODE_PAGEDOWN, SCANCODE_F1, SCANCODE_F12}
@@ -17,6 +17,10 @@ import sh.sysl.sdl3.{SCANCODE_BACKSPACE, SCANCODE_DELETE,
 // only on the editing keys; Escape, Tab, the page keys and the function row are there for the
 // application, which is why they are mapped at all -- a field's `on_escape` and a grid's PageDown are
 // what they are for. Until 0.2.21 Escape was left unmapped, so no view in an SDL window ever heard one.
+//
+// **A chord is the exception**: Cmd (a Mac) or Ctrl (elsewhere) with a letter, digit or punctuation key
+// produces no text event at all, so `key_press` delivers it as a `Press` of `Key.Typed` with the
+// modifiers, named by the layout's keycode.
 //
 // **Everything else answers `None` and stays the application's**, through `on_event`.
 
@@ -56,3 +60,43 @@ press_of(sc: i32, mods: u16) -> Option[Press]
     val m = modifiers_of(mods)
 
     key_of(sc).map(k -> Press(k, m.shift, m.ctrl, m.alt, m.cmd))
+
+// Whether the shortcut key is held in a way that makes a letter a chord rather than text.
+//
+// **On a Mac that is Command; elsewhere it is Control without Alt**, because Windows and many Linux
+// layouts report AltGr as Control and Alt together, and AltGr composes text.
+shortcut_held(mods: u16) -> bool
+#if macos
+    (mods & KMOD_GUI) != 0
+#else
+    (mods & KMOD_CTRL) != 0 && (mods & KMOD_ALT) == 0
+#endif
+
+// The character a keycode stands for, as a chord names it -- or nothing for a key with no character.
+//
+// **A keycode is what the layout says the physical key produces**, so Cmd+Z on an AZERTY keyboard is the
+// key that makes `z` there. A letter is named in lowercase whatever Shift says; the shift is carried by
+// the press's modifiers. A keycode with the scancode bit set (arrows, the function row, the modifier
+// keys themselves) and the control codes have no character.
+chord_char(code: u32) -> Option[string]
+    if code < 0x20 || code == 0x7f || code >= 0x40000000 || code > 0x10ffff then return None
+    if code >= 0xd800 && code <= 0xdfff then return None
+
+    val lower = if code >= u32('A') && code <= u32('Z') then code + 32 else code
+    Some(f"${char(lower)}")
+end chord_char
+
+// A key-down as a view should hear it: a mapped key as `press_of` answers, and otherwise a letter, digit
+// or punctuation key held with the shortcut key as a `Press` of `Key.Typed` with the modifiers.
+//
+// **Plain typing stays text input only.** A chord produces no text event, so this is the one way
+// Cmd/Ctrl+letter reaches a view; a key without the shortcut key answers `None`, so nothing is
+// delivered twice, and Option or AltGr compositions still arrive through text input.
+key_press(sc: i32, code: u32, mods: u16) -> Option[Press]
+    press_of(sc, mods) match
+        Some(p) -> Some(p)
+        None ->
+            if !shortcut_held(mods) then return None
+            val m = modifiers_of(mods)
+            chord_char(code).map(t -> Press(Key.Typed(t), m.shift, m.ctrl, m.alt, m.cmd))
+end key_press

@@ -61,8 +61,84 @@ end the_page_keys_escape_and_the_function_row_are_mapped
 @test
 private a_letter_is_not_mapped()
     assert(key_of(SCANCODE_A).is_none(), "typed text is a TextInput, not a key")
-    assert(press_of(SCANCODE_A, KMOD_GUI).is_none(), "and ⌘A is the application's shortcut, by on_event")
+    assert(press_of(SCANCODE_A, KMOD_GUI).is_none(), "and the scancode alone never names a chord")
 end a_letter_is_not_mapped
+
+// ## Chords: the shortcut key with a character key
+//
+// **A chord produces no text event**, so the driver names it from the keycode. The shortcut key is
+// Command on a Mac and Control elsewhere; `SHORTCUT` is that mask, and `OTHER` the one that is not.
+#if macos
+private const SHORTCUT: u16 = KMOD_GUI
+private const OTHER: u16 = KMOD_CTRL
+private const CMD_FLAG: bool = true
+#else
+private const SHORTCUT: u16 = KMOD_CTRL
+private const OTHER: u16 = KMOD_GUI
+private const CMD_FLAG: bool = false
+#endif
+
+private chord(text: string, shift: bool) -> Press =
+    Press(Key.Typed(text), shift, !CMD_FLAG, false, CMD_FLAG)
+
+@test
+private the_shortcut_key_with_a_letter_is_a_press()
+    assert(key_press(SCANCODE_A, u32('a'), SHORTCUT) == Some(chord("a", false)), "select all")
+    assert(key_press(SCANCODE_A, u32('c'), SHORTCUT) == Some(chord("c", false)), "copy")
+    assert(key_press(SCANCODE_A, u32('x'), SHORTCUT) == Some(chord("x", false)), "cut")
+    assert(key_press(SCANCODE_A, u32('v'), SHORTCUT) == Some(chord("v", false)), "paste")
+    assert(key_press(SCANCODE_A, u32('z'), SHORTCUT) == Some(chord("z", false)), "undo")
+    assert(key_press(SCANCODE_A, u32('a'), SHORTCUT | KMOD_LSHIFT).unwrap().command, "command is set")
+end the_shortcut_key_with_a_letter_is_a_press
+
+@test
+private shift_and_the_shortcut_key_is_redo()
+    assert(key_press(SCANCODE_A, u32('z'), SHORTCUT | KMOD_SHIFT) == Some(chord("z", true)), "shift carried")
+    assert(key_press(SCANCODE_A, u32('Z'), SHORTCUT | KMOD_SHIFT) == Some(chord("z", true)),
+           "an upper-case keycode is named in lower case")
+end shift_and_the_shortcut_key_is_redo
+
+@test
+private plain_typing_is_text_input_only()
+    assert(key_press(SCANCODE_A, u32('a'), 0).is_none(), "no modifier")
+    assert(key_press(SCANCODE_A, u32('A'), KMOD_SHIFT).is_none(), "shift alone is still text")
+    assert(key_press(SCANCODE_A, u32('a'), KMOD_CAPS | KMOD_NUM).is_none(), "a lock is not a modifier")
+    assert(key_press(SCANCODE_A, u32('a'), OTHER).is_none(), "the other platform's modifier is not the shortcut")
+end plain_typing_is_text_input_only
+
+@test
+private a_composition_still_arrives_as_text()
+    assert(key_press(SCANCODE_A, u32('e'), KMOD_ALT).is_none(), "Option+e on a Mac composes an accent")
+    assert(key_press(SCANCODE_A, u32('e'), KMOD_ALT | KMOD_SHIFT).is_none(), "and with shift")
+#if !macos
+    assert(key_press(SCANCODE_A, u32('q'), KMOD_CTRL | KMOD_ALT).is_none(), "AltGr is Control and Alt together")
+#endif
+end a_composition_still_arrives_as_text
+
+@test
+private digits_and_punctuation_are_chords_too()
+    assert(key_press(SCANCODE_A, u32('1'), SHORTCUT) == Some(chord("1", false)), "Cmd+1")
+    assert(key_press(SCANCODE_A, u32('/'), SHORTCUT) == Some(chord("/", false)), "comment toggle")
+    assert(key_press(SCANCODE_A, u32('['), SHORTCUT) == Some(chord("[", false)), "outdent")
+    assert(key_press(SCANCODE_A, u32(' '), SHORTCUT) == Some(chord(" ", false)), "space")
+    assert(key_press(SCANCODE_A, 0xe4, SHORTCUT) == Some(chord("ä", false)), "a layout's own letter")
+end digits_and_punctuation_are_chords_too
+
+@test
+private a_key_with_no_character_is_not_a_chord()
+    assert(key_press(SCANCODE_A, 0, SHORTCUT).is_none(), "keycode 0 is unknown")
+    assert(key_press(SCANCODE_A, 0x40000050, SHORTCUT).is_none(), "a scancode-flagged keycode")
+    assert(key_press(SCANCODE_A, 0x7f, SHORTCUT).is_none(), "delete is a control code")
+    assert(key_press(SCANCODE_A, 0x110000, SHORTCUT).is_none(), "past the last code point")
+    assert(key_press(SCANCODE_A, 0xd800, SHORTCUT).is_none(), "a surrogate is no character")
+end a_key_with_no_character_is_not_a_chord
+
+@test
+private mapped_keys_are_unchanged_by_the_chord_path()
+    assert(key_press(SCANCODE_LEFT, 0x40000050, SHORTCUT) == press_of(SCANCODE_LEFT, SHORTCUT), "arrow")
+    assert(key_press(SCANCODE_RETURN, 0x0d, 0) == press_of(SCANCODE_RETURN, 0), "return")
+    assert(key_press(SCANCODE_BACKSPACE, 0x08, SHORTCUT) == press_of(SCANCODE_BACKSPACE, SHORTCUT), "backspace")
+end mapped_keys_are_unchanged_by_the_chord_path
 
 // **Each modifier is the key it names**: alt is no longer folded into control, and command arrives.
 // The word motion they used to stand for is the toolkit's `by_word`, which still answers for both.

@@ -489,7 +489,7 @@ run(a: &App) -> Result[unit, string]
                     elif kind == EventKind.TextInput
                         c.key(typed(e.text()))
                     elif kind == EventKind.KeyDown
-                        press_of(e.key_scancode(), e.key_mod()) match
+                        key_press(e.key_scancode(), e.key_code(), e.key_mod()) match
                             Some(p) -> c.key(p)
                             None -> ()
 
