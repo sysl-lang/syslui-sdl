@@ -5,7 +5,7 @@ one driver, for a desktop and for a phone.**
 
 ```
 dependencies {
-  syslui-sdl { git = "github.com/sysl-lang/syslui-sdl", version = "0.2.38" }
+  syslui-sdl { git = "github.com/sysl-lang/syslui-sdl", version = "0.2.39" }
 }
 ```
 
@@ -168,6 +168,12 @@ For syslUI 0.1.16's additions:
   ```
   val on_event = e -> e.kind() == EventKind.KeyDown && !typing() && shortcut(e)
   ```
+
+  **A shortcut that moves the keyboard calls `focus(id)`** (since 0.2.39) — a find field after ⌘F, the
+  editor of a tab just opened — and `focus_none()` puts it away. Either is recorded and applied by the
+  next frame after its events, from `on_event`, `on_frame` or before `run`; the last request before a
+  frame wins, and a tap in the same frame wins over it, being the person's latest act. An id no view
+  claims holds the focus, as `Canvas.take_focus` does, so a view built with it a frame later has it.
 - **Its own work, once a frame.** `on_frame` (since 0.2.1) is handed the frame's step in seconds —
   clamped, like the animations' — after the events and before the loop decides whether to rebuild,
   so a signal written there rebuilds the tree on the same frame. It is for a program that is not

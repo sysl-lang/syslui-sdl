@@ -264,6 +264,43 @@ private[ui_sdl] hear(next: Appearance)
 typing() -> bool = keyboard_taken
 private var keyboard_taken: bool = false
 
+// Give the keyboard to the view whose id is `id`, from application code rather than from a tap: a
+// find field after Cmd F, the editor of a tab just opened. An `on_event` that sees Cmd F calls
+// `focus(FIND)`, where `FIND` is the id the find field was built with.
+//
+// **The request is recorded, and the next frame applies it** before it draws, which is where a tap
+// moves the focus too, so it is safe from a key handler, from `on_event`, from `on_frame` (which runs
+// after that point, so the frame after applies it) and before `run` has started (the first frame
+// applies it). **The last request before a frame wins.** The loop
+// draws every frame, so a request needs no rebuild to be seen.
+//
+// **A tap in the same frame wins over the request**, because the tap is the user's latest act: a press
+// on a field takes the keyboard there, a press on empty ground puts it away, and the request is
+// dropped either way.
+//
+// **An id no view claims holds the focus all the same**, exactly as `Canvas.take_focus` does: whoever
+// had the keyboard loses it, `typing` answers `true`, and a view with that id painted in a later frame
+// has it. That is what makes the focus of a tab whose editor first appears a frame later land on it.
+focus(id: int) = focus_asked = Some(id)
+
+// Put the keyboard away from application code: the next frame drops the focus, and the view that
+// had it is told through its `on_blur`. Recorded and applied as `focus` is, and the last of the two
+// before a frame wins.
+focus_none() = focus_asked = Some(NOBODY)
+
+// The focus asked for since the last frame applied one, or nothing.
+private var focus_asked: Option[int] = None
+
+// Apply the pending focus request to `c`, once, unless a tap came this frame — the tap's own focus
+// stands. Called by `run` after a frame's events and before it draws.
+private[ui_sdl] apply_focus(c: *Canvas)
+    focus_asked match
+        Some(id) -> if c.tap_count() == 0 then c.take_focus(id)
+        None -> ()
+
+    focus_asked = None
+end apply_focus
+
 // ## The loop
 
 // The application's share of a frame: how long the frame was, the application's own work, and whether
@@ -525,6 +562,10 @@ run(a: &App) -> Result[unit, string]
         if away
             last = ticks_ns()
             continue
+
+        // **After the events**, so a request a key handler made in this batch is this frame's, and
+        // a tap in the same batch is seen and wins.
+        apply_focus(&c)
 
         // **The on-screen keyboard is asked for and dismissed by focus**, which is the one place a
         // phone needs the toolkit to answer a question rather than the other way round. On a desktop

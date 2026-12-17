@@ -1,8 +1,9 @@
 module sh.sysl.ui_sdl
 @tests
 
-import sh.sysl.ui.{Canvas, Cursor, Key, Modifiers, PointerButton, PointerReader, Press, Rect, no_modifiers,
-                   invalidate, pluto_canvas, recorder, render, signal, text, writes}
+import sh.sysl.ui.{Canvas, Cursor, Key, Modifiers, PointerButton, PointerReader, Press, Recorder, Rect, Signal, View,
+                   NOBODY, no_modifiers, column, invalidate, pluto_canvas, recorder, render, signal, text,
+                   text_field, writes}
 import sh.sysl.plutovg
 import sh.sysl.sdl3.{EventKind, MouseButton, SystemCursor, SystemTheme, KMOD_SHIFT, KMOD_CTRL, KMOD_ALT, KMOD_GUI, KMOD_LSHIFT, KMOD_RCTRL,
                      KMOD_CAPS, KMOD_NUM, SCANCODE_BACKSPACE, SCANCODE_LEFT,
@@ -770,6 +771,150 @@ private the_modifier_mask_becomes_four_answers()
     assert(modifiers_of(KMOD_SHIFT | KMOD_CTRL | KMOD_ALT | KMOD_GUI) == Modifiers(true, true, true, true))
     assert(modifiers_of(KMOD_CAPS | KMOD_NUM) == no_modifiers())
 end the_modifier_mask_becomes_four_answers
+
+// ## Focus from application code
+
+private val FORM = Rect(0, 0, 200, 400)
+
+// Two fields, 1 above 2, each noting in `log` when it loses the keyboard. On the recorder field 1
+// holds (20, 14), field 2 holds (20, 42), and (20, 300) is empty ground.
+private two_fields(log: &Signal[string]) -> &View =
+    column([text_field(signal(""), 1, on_blur = () -> log.set(log.read() + "1 ")),
+            text_field(signal(""), 2, on_blur = () -> log.set(log.read() + "2 "))])
+
+// The part of a frame `run` spends on focus: the pending request applied after the events, then the
+// tree drawn.
+private focus_frame(v: &View, c: *Recorder)
+    apply_focus(c)
+    render(v, c, FORM)
+
+// A tap at (x, y) arriving as the loop hands it over, in the batch before a frame.
+private tap_at(c: *Recorder, x: int, y: int) = mouse_down(c, MouseButton.Left, x, y)
+
+@test
+private a_focus_request_moves_the_focus()
+    val log = signal("")
+    val v = two_fields(log)
+    var c = recorder()
+
+    focus_frame(v, &c)
+    assert(c.focus() == NOBODY, "nothing asked, nothing focused")
+
+    focus(2)
+    focus_frame(v, &c)
+    assert(c.focus() == 2, "the request lands")
+
+    focus(1)
+    focus_frame(v, &c)
+    assert(c.focus() == 1, "and moves it on")
+    assert_eq(log.read(), "2 ", "the field that lost it was told")
+
+    focus_frame(v, &c)
+    assert(c.focus() == 1, "a request is applied once and then the focus stays")
+end a_focus_request_moves_the_focus
+
+@test
+private the_last_of_two_requests_in_one_frame_wins()
+    val log = signal("")
+    val v = two_fields(log)
+    var c = recorder()
+
+    focus(1)
+    focus(2)
+    focus_frame(v, &c)
+    assert(c.focus() == 2)
+
+    focus(1)
+    focus_none()
+    focus_frame(v, &c)
+    assert(c.focus() == NOBODY, "a blur after a request wins too")
+
+    focus_none()
+    focus(1)
+    focus_frame(v, &c)
+    assert(c.focus() == 1, "and a request after a blur")
+end the_last_of_two_requests_in_one_frame_wins
+
+@test
+private focus_none_drops_the_focus()
+    val log = signal("")
+    val v = two_fields(log)
+    var c = recorder()
+
+    focus(1)
+    focus_frame(v, &c)
+    focus_none()
+    focus_frame(v, &c)
+    assert(c.focus() == NOBODY)
+    assert_eq(log.read(), "1 ", "the field is blurred once")
+
+    focus_none()
+    focus_frame(v, &c)
+    assert_eq(log.read(), "1 ", "a blur with nothing focused tells nobody")
+end focus_none_drops_the_focus
+
+// **Before `run`, nothing applies it, and the first frame does** — which is the same function on the
+// first canvas `run` makes.
+@test
+private a_request_made_before_the_first_frame_waits_for_it()
+    val log = signal("")
+    val v = two_fields(log)
+
+    focus(2)
+
+    var c = recorder()
+
+    assert(c.focus() == NOBODY, "the request alone moves nothing")
+    focus_frame(v, &c)
+    assert(c.focus() == 2, "the first frame applies it")
+end a_request_made_before_the_first_frame_waits_for_it
+
+// **An id no view claims holds the focus, as `take_focus` does**: the field that had the keyboard
+// loses it, and a view with that id that turns up later has it.
+@test
+private an_unknown_id_holds_the_focus_and_blurs_the_last()
+    val log = signal("")
+    var c = recorder()
+
+    focus(1)
+    focus_frame(two_fields(log), &c)
+    focus(7)
+    focus_frame(two_fields(log), &c)
+    assert(c.focus() == 7, "the unknown id holds it")
+    assert_eq(log.read(), "1 ", "and the field that had it was told")
+
+    val later = column([text_field(signal(""), 1), text_field(signal(""), 7)])
+
+    focus_frame(later, &c)
+    assert(c.focus() == 7, "the view with that id, built a frame later, has it")
+end an_unknown_id_holds_the_focus_and_blurs_the_last
+
+// **A tap in the same frame as a request wins**, because it is the user's latest act, and the request
+// is dropped rather than kept for the frame after.
+@test
+private a_tap_in_the_same_frame_wins_over_a_request()
+    val log = signal("")
+    val v = two_fields(log)
+    var c = recorder()
+
+    focus(2)
+    tap_at(&c, 20, 14)
+    focus_frame(v, &c)
+    assert(c.focus() == 1, "the tapped field has it")
+    mouse_up(&c, MouseButton.Left, 20, 14)
+    focus_frame(v, &c)
+    assert(c.focus() == 1, "and the request was dropped, not deferred")
+
+    focus(2)
+    tap_at(&c, 20, 300)
+    focus_frame(v, &c)
+    assert(c.focus() == NOBODY, "a tap on empty ground puts it away, request or not")
+    mouse_up(&c, MouseButton.Left, 20, 300)
+
+    focus(2)
+    focus_frame(v, &c)
+    assert(c.focus() == 2, "a request in a frame with no tap still lands")
+end a_tap_in_the_same_frame_wins_over_a_request
 
 // ## The font
 
