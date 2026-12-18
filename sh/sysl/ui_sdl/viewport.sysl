@@ -238,7 +238,7 @@ private[ui_sdl] stage_on(device: &GpuDevice, renderer: &Renderer, vg: &plutovg.C
 private[ui_sdl] var stage: Option[&Stage] = None
 
 // Measure one frame of an application with a `gpu`, between what `run` does before and after it.
-private[ui_sdl] gpu_frame(s: &Stage, ui: &Texture, pixels: *u8, stride: i32, paint_began: u64,
+private[ui_sdl] gpu_frame(s: &Stage, ui: &Texture, pixels: *const u8, stride: i32, paint_began: u64,
                           present: &Fn() -> unit)
     val painted = ticks_ns()
 
