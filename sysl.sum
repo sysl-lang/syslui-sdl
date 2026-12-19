@@ -6,6 +6,7 @@ github.com/sysl-lang/png v0.2.6 sha256:cb723d73ff26bf90c6b3006181c4cb020eb501970
 github.com/sysl-lang/sdl3 v0.3.27 sha256:009968ed7e555e168342590c9e34e1254f9338f03f736b1135da7a0fd8b8fd99
 github.com/sysl-lang/sdl3 v0.3.29 sha256:ff499be0681e7c9e96dce73c7a37eac9795e1f1af7051c015d75567cc472a579
 github.com/sysl-lang/sdl3 v0.3.30 sha256:1b7d8a7b500581144b289fb8ff6028439d591b3c42f4dfe17a28ba7e00b039bf
+github.com/sysl-lang/sdl3 v0.3.31 sha256:207cac2bc150bad5a67251eca50a84d4fce88b9134cad1539cee7c463681a04c
 github.com/sysl-lang/skitter v0.4.0 sha256:b5198a8ac037967ab03b200f29eb6779b85e1976cb6076cfcb18cc45868f01a2
 github.com/sysl-lang/syslui v0.2.7 sha256:02f7fe8e65787c3545ae319a366c6017305901b3c694385829fce0cc8be5a48b
 github.com/sysl-lang/syslui v0.2.8 sha256:55bc4eff3dc8a71e671e39e45349938ebaf5a1719cb38d77dea296f857752551
