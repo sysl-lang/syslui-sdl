@@ -1,0 +1,277 @@
+module sh.sysl.ui_sdl
+
+import sh.sysl.sdl3.{Event, EventKind, EVENT_USER, push_event, register_events, ticks_ns, user_event_of, wait_event,
+                     wait_event_timeout}
+import sysl.buf.{Buf, buf}
+import sysl.fs.{IoError, from_errno}
+import sysl.io.poll
+import sysl.io.poll.{OneShot, Poller}
+import sysl.io.wait.Readable
+import sysl.sync.Atomic
+import sysl.threads.spawn
+
+// ## A window at rest
+//
+// **A program with nothing to show and nothing to do costs nothing**: the loop sleeps in SDL's own event
+// wait, and the window goes on showing the frame it has. What wakes it is input, or anything else the
+// window system says of the window; the next change the toolkit owes on its own, an ease under way or a
+// tooltip about to appear; the time `rest_for` named; `wake()`; and a descriptor given to `watch`.
+//
+// **Whether the program has something to do is the program's to say, in `on_frame`.** One that returns
+// without a word is called again for the next frame, so a simulation, a microphone or a poll of a socket
+// runs as fast as the display. One that calls `rest()` or `rest_for(seconds)` has said what it is waiting
+// for. An application that gives no `on_frame` has no such work, and rests whenever its picture stands.
+//
+// **It sleeps only after a frame that nothing led to** — no event, no write, no change of focus — so
+// the frame that follows an input, where a view sees what the input left behind, is always drawn.
+
+// What `on_frame` said during the frame being made: that it rests, and for how long at most.
+private var resting: bool = false
+private var rest_limit: Option[real] = None
+
+// Whether a frame has been asked for by `redraw`.
+private var redraw_asked: bool = false
+
+// Say, from `on_frame`, that the application has nothing of its own to do until something happens. The
+// loop then sleeps as soon as the picture stands, and `on_frame` runs again when it wakes, whatever
+// woke it.
+//
+//     on_frame = dt -> if playing.read() then step(dt) else rest()
+//
+// **It speaks for one frame**, so a program says it every time it is true and stops saying it to run.
+rest() = resting = true
+
+// `rest`, but `on_frame` is wanted again in `seconds` at the latest: a caret's blink, a clock, a server
+// asked once a second. It may run sooner, since anything else wakes the loop too, so the program looks at
+// the time it is handed rather than counting calls. **The soonest of several is the one kept**, so parts
+// of a program that know nothing of each other may each say when they are due.
+rest_for(seconds: real)
+    resting = true
+    rest_limit = Some(rest_limit.unwrap_or(seconds).min(seconds))
+end rest_for
+
+// Ask for another frame after this one, whatever `rest` said: for a view that draws from a clock or from
+// state no signal holds. Called on the loop's thread; `wake` is the one for any other.
+redraw() = redraw_asked = true
+
+// Whether a frame asked for is still to come.
+private[ui_sdl] redraw_owed() -> bool = redraw_asked
+
+// ### Waking
+
+// Whether a wake is owed, and the event type it is pushed as, which is zero until `run` reserves one.
+private var wake_owed: Atomic[u32] = Atomic(0)
+private var wake_kind: Atomic[u32] = Atomic(0)
+
+// Wake the loop, from any thread: `on_frame` runs, and a frame is drawn. A thread that has put something
+// where `on_frame` will look calls this after putting it there.
+//
+// **It cannot be missed**, though the loop be anywhere between looking and sleeping: the wake stays owed,
+// and an event for it stays on SDL's queue, until the loop has taken it. Many wakes before the loop gets
+// to them are one. Before `run`, or after it, a wake is harmless.
+wake()
+    if wake_owed.swap(1) == 0
+        val kind = wake_kind.load()
+
+        if kind != 0 then push_event(user_event_of(kind, 0))
+end wake
+
+// Reserve the wake's event type, once in a process. SDL hands out types from `EVENT_USER` upward, and that
+// one is what a program's own `user_event` pushes, so it is passed over.
+private[ui_sdl] prepare_wake()
+    if wake_kind.load() != 0 then return
+
+    var kind = register_events(1)
+
+    if kind == Some(EVENT_USER) then kind = register_events(1)
+
+    wake_kind.store(kind.unwrap_or(0))
+end prepare_wake
+
+// Whether `e` is the loop's own wake, which no application sees; and if so it is no longer owed. Clearing
+// it as the event comes off the queue is what makes a wake sent from here on push another.
+private[ui_sdl] took_wake(e: Event) -> bool
+    if e.kind() != EventKind.Other(wake_kind.load()) then return false
+
+    wake_owed.store(0)
+    true
+end took_wake
+
+// ### Descriptors
+
+// The set the descriptors are registered in, which the watching thread waits on. SDL's wait knows only
+// SDL's events, so a thread does this waiting and turns what it hears into a wake.
+private struct Watcher
+    poller: Poller
+
+private var watcher: Option[&sync Watcher] = None
+
+// The descriptors being watched.
+private var watched: Buf[int] = buf()
+
+// Set by the watching thread when it found one ready, until the loop has armed them again.
+private var ready_seen: Atomic[u32] = Atomic(0)
+
+// `ENOMEM`, which is that number everywhere: what a thread that would not start answers.
+private const NO_MEMORY: int = 12
+
+// The watching thread. **Each descriptor is reported once and then not again until it is armed again**, so
+// one the loop has not read yet does not keep this thread running.
+private look_out(w: *Watcher) -> unit
+    var got = [poll.Event.none; 16]
+
+    loop
+        w.poller.wait(got[..], None) match
+            Ok(n) ->
+                if n > 0
+                    ready_seen.store(1)
+                    wake()
+            Err(_) -> return
+end look_out
+
+// Wake the loop whenever `fd` has something to read, or its other end has gone: a terminal's `Pty.fd()`,
+// a socket, a pipe. `on_frame` runs and does the reading.
+//
+// **It is asked again after every `on_frame`**, so one that reads only part of what is there is called for
+// the rest, and one that reads nothing is called every frame. For that reason a descriptor at its end is
+// given to `unwatch`, and it is given there before it is closed, while its number is still its own.
+//
+// Called on the loop's thread, before `run` or during it. Watching one twice is watching it once.
+watch(fd: int) -> Result[unit, IoError]
+    if watched.view().contains(fd) then return Ok(())
+
+    if watcher.is_none()
+        val made: &sync Watcher = Watcher(Poller.open()?)
+
+        // The thread lasts as long as the process, asleep in the kernel but for the moment it takes to
+        // pass on that something is ready, so it is never joined.
+        if spawn(&look_out, &*made).is_none() then return Err(from_errno(NO_MEMORY))
+
+        watcher = Some(made)
+
+    watcher.unwrap().poller.register(fd, [Readable], u64(fd), OneShot)?
+    watched.push(fd)
+    Ok(())
+end watch
+
+// Stop watching `fd`. One that is not watched is left alone.
+unwatch(fd: int)
+    if !watched.view().contains(fd) then return
+
+    watcher match
+        Some(w) -> _ = w.poller.deregister(fd)
+        None -> ()
+
+    forget(fd)
+end unwatch
+
+private forget(fd: int)
+    var kept: Buf[int] = buf()
+
+    for w in watched.view()
+        if w != fd then kept.push(w)
+
+    watched = kept
+end forget
+
+// Ask again about every descriptor, if one has been found ready since the last time. **After `on_frame`**,
+// which has had its chance to read. One that can no longer be asked about has been closed, and is dropped.
+private[ui_sdl] watch_again()
+    if ready_seen.swap(0) == 0 then return
+
+    watcher match
+        Some(w) ->
+            var kept: Buf[int] = buf()
+
+            for fd in watched.view()
+                if w.poller.modify(fd, [Readable], u64(fd), OneShot).is_ok() then kept.push(fd)
+
+            watched = kept
+        None -> ()
+end watch_again
+
+// ### Sleeping
+
+// Start a frame's `on_frame`: what the last one said of resting is over.
+private[ui_sdl] begin_hook()
+    resting = false
+    rest_limit = None
+
+// How long the loop may sleep after a frame.
+private[ui_sdl] enum Nap
+    // Not at all: the next frame follows this one.
+    Awake
+    // This many seconds, counted from the frame's start, unless something happens first.
+    AtMost(seconds: real)
+    // Until something happens.
+    Open
+
+    sleeps(self) -> bool =
+        self match
+            Awake -> false
+            _ -> true
+end Nap
+
+// What a frame leaves the loop free to do. `busy` is a frame that something led to or that leaves
+// something behind; `picture` is when the canvas will next draw something different by itself. Takes the
+// `redraw` that was asked for, if one was.
+private[ui_sdl] nap_after(busy: bool, picture: Option[real]) -> Nap
+    val again = redraw_asked
+
+    redraw_asked = false
+
+    if busy || again || !resting then return Awake
+
+    val due = rest_limit match
+        Some(s) -> Some(s.min(picture.unwrap_or(s)))
+        None -> picture
+
+    due match
+        Some(s) -> if !(s > 0.0) then Awake elif s >= LONGEST_NAP then Open else AtMost(s)
+        None -> Open
+end nap_after
+
+// A year. A time further off than this is no time at all, and still fits the clock's nanoseconds.
+private const LONGEST_NAP: real = 31536000.0
+
+// Milliseconds from `now` to `until`, rounded up so that a sleep never ends before its time, and no more
+// than `most`.
+private[ui_sdl] millis_until(now: u64, until: u64, most: i32) -> i32
+    if until <= now then return 0
+
+    val ms = (until - now + 999_999) / 1_000_000
+
+    if ms > u64(most) then most else i32(ms)
+end millis_until
+
+// Sleep in SDL's event wait as `nap` allows, for a frame that began at `began`, and answer the event that
+// ended it, if one did. `step` and `look` are for what can happen with no event to say so: the sleep is
+// taken in pieces of `step` milliseconds and ends when `look` answers true. A `step` of zero never looks.
+//
+// **A wake owed is looked for before each wait and never after deciding on one**: from the moment it is
+// found not owed, a wake pushes an event, and SDL's wait returns at once for an event already queued.
+private[ui_sdl] doze(nap: Nap, began: u64, step: i32, look: &Fn() -> bool) -> Option[Event]
+    val until = nap match
+        Awake -> return None
+        AtMost(s) -> Some(began + u64(s * 1.0e9))
+        Open -> None
+
+    loop
+        if wake_owed.swap(0) == 1 then return None
+
+        val now = ticks_ns()
+        val most = if step > 0 then step else i32::Max
+        val got = until match
+            Some(t) ->
+                if t <= now then return None
+
+                wait_event_timeout(millis_until(now, t, most))
+            None -> if step > 0 then wait_event_timeout(step) else wait_event()
+
+        if got.is_some() then return got
+        if step > 0 && look() then return None
+
+        // A wait with no end that ended without an event is SDL failing to wait, which a frame is a
+        // better answer to than asking again at once.
+        if step == 0 && until.is_none() then return None
+end doze

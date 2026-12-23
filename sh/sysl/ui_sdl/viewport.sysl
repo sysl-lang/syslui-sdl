@@ -68,6 +68,9 @@ struct Viewport
     shown: Option[&Texture]
     staged: bool
 
+    // Whether its picture may change with nothing to say so, which keeps the window drawing.
+    live: bool
+
     // Where it is in the window, in pixels, as of the last paint. A program's picking and its projection
     // work from this; what arrives at `input` is in points, like everything else from a canvas.
     rect(&self) -> Rect = self.pixels
@@ -108,8 +111,22 @@ end Viewport
 // pointer, like any other view reading the pointer.
 //
 // **It draws only in an application made with `app(..., gpu = ...)`.** In any other it is an empty area.
-viewport(draw: &Fn(ViewportFrame) -> unit, input: &Fn(*Canvas, Rect) -> unit = (c, r) -> ()) -> &Viewport =
-    Viewport(draw, input, Rect(0, 0, 0, 0), Rect(0, 0, 0, 0), None, None, None, false)
+//
+// **A window showing one never rests while it is `live`**, which it is unless told otherwise, since
+// nothing but `draw` knows whether the scene is moving. `live = false` says the picture changes only
+// after input, a signal's write, `redraw()` or a wake, and then a window that is only being looked at
+// draws no 3D at all. A program whose scene moves some of the time builds it with the answer:
+// `viewport(draw, live = spinning.read())`.
+viewport(draw: &Fn(ViewportFrame) -> unit, input: &Fn(*Canvas, Rect) -> unit = (c, r) -> (),
+         live: bool = true) -> &Viewport =
+    Viewport(draw, input, Rect(0, 0, 0, 0), Rect(0, 0, 0, 0), None, None, None, false, live)
+
+// Whether a live viewport is on screen in the frame just painted. Asked before the frame is drawn, which
+// is what empties the stage.
+private[ui_sdl] showing_live() -> bool =
+    stage match
+        Some(s) -> s.placed.view().any(v -> v.live)
+        None -> false
 
 impl View for Viewport
     // Whatever it is offered: a viewport has no size of its own, so `.flex()` or `.frame(w, h)` says it.

@@ -88,6 +88,10 @@ struct App
     // the loop's own thread, so it may write signals freely; and it must not block, because a frame
     // is about sixteen milliseconds and every one of them it holds is a frame the window does not
     // draw.
+    //
+    // **It is called every frame, and there is always another frame, unless it calls `rest()` or
+    // `rest_for(seconds)`**, which let the window sleep until something happens: see `rest.sysl`. After
+    // a sleep it is handed the whole of the time that passed.
     on_frame: &Fn(real) -> unit
 
     // The application is leaving the screen, and coming back to it.
@@ -131,9 +135,12 @@ struct App
 end App
 
 // An application, with the parts most of them do not need already answered.
+//
+// **The `on_frame` of one that gives none is `rest()`**: it has no work of its own, so its window costs
+// nothing while nothing happens to it.
 app(title: string, tree: &Fn() -> &View, ground: &Fn() -> u32, width: int = 900,
     height: int = 660, on_event: &Fn(Event) -> bool = e -> false, font: string = "",
-    size: f32 = 15.0, on_frame: &Fn(real) -> unit = dt -> (), on_pause: &Fn() -> unit = () -> (),
+    size: f32 = 15.0, on_frame: &Fn(real) -> unit = dt -> rest(), on_pause: &Fn() -> unit = () -> (),
     on_resume: &Fn() -> unit = () -> (), gpu: u32 = 0, control: string = "",
     routes: &Fn(Request) -> Routed = req -> Pass, hidden: bool = false,
     styles: Option[FontFiles] = None) -> &App =
@@ -162,8 +169,11 @@ app(title: string, tree: &Fn() -> &View, ground: &Fn() -> u32, width: int = 900,
 // every desktop program here wants. A second window would want this to be a field.
 var stopped: bool = false
 
-// End the frame loop. An application calls this from a button, a shortcut or a menu.
-stop() = stopped = true
+// End the frame loop. An application calls this from a button, a shortcut or a menu. It wakes a loop
+// that is asleep, so the window closes at once.
+stop()
+    stopped = true
+    wake()
 
 // The window `run` opened, while it is running — what a file dialog or a message box takes as its
 // parent. `None` before `run` has made it and after `run` has returned.
@@ -277,8 +287,8 @@ private var keyboard_taken: bool = false
 // **The request is recorded, and the next frame applies it** before it draws, which is where a tap
 // moves the focus too, so it is safe from a key handler, from `on_event`, from `on_frame` (which runs
 // after that point, so the frame after applies it) and before `run` has started (the first frame
-// applies it). **The last request before a frame wins.** The loop
-// draws every frame, so a request needs no rebuild to be seen.
+// applies it). **The last request before a frame wins.** A request
+// is owed a frame, so it needs no rebuild to be seen.
 //
 // **A tap in the same frame wins over the request**, because the tap is the user's latest act: a press
 // on a field takes the keyboard there, a press on empty ground puts it away, and the request is
@@ -316,14 +326,20 @@ end apply_focus
 // and the tree is rebuilt on the frame that wrote it rather than one frame late. It is a function of
 // its own rather than lines inside `run` because it is the part of the loop a test can reach without
 // a window.
-private[ui_sdl] advance(elapsed_ns: u64, on_frame: &Fn(real) -> unit, seen: int) -> (real, bool)
-    var dt = real(elapsed_ns) / 1.0e9
+//
+// **`rested_ns` is the part of it the loop slept through**, which the hook is told of in full, because it
+// asked for the sleep and may be counting the time, and which is no part of the step answered: nothing
+// was moving, so an animation starting now has had only the frame.
+private[ui_sdl] advance(elapsed_ns: u64, on_frame: &Fn(real) -> unit, seen: int,
+                        rested_ns: u64 = 0) -> (real, bool)
+    var dt = real(if elapsed_ns > rested_ns then elapsed_ns - rested_ns else 0) / 1.0e9
 
     // An application sent to the background stops the loop for as long as it is away, and an
     // unclamped step would put every animation through its whole travel on the way back.
     if dt > 0.25 then dt = 0.25
 
-    on_frame(dt)
+    begin_hook()
+    on_frame(dt + real(rested_ns) / 1.0e9)
 
     // **`writes()` is one counter for the whole application**, compared against what the loop last
     // saw. A `dirty` signal registered on every piece of state is a line per signal and the one
@@ -392,9 +408,11 @@ private[ui_sdl] const NO_POINTER: int = -1
 
 // Open the window and run until something stops it.
 //
-// **The frame is drawn every time round whether anything changed or not**, and that is not waste: a
+// **A frame is drawn every time round whether the tree was rebuilt or not**, and that is not waste: a
 // hover easing toward its colour is a change to the *picture* and not to the state, so a loop that
-// only repainted after a rebuild would animate in steps of one tap.
+// only repainted after a rebuild would animate in steps of one tap. **What saves the work is not going
+// round**: once the picture stands and `on_frame` rests, the loop sleeps until something happens.
+// `rest.sysl` has the whole of when.
 run(a: &App) -> Result[unit, string]
     // **Before `init`, because a hint is read when the thing it configures is created**, and on
     // Android the activity's orientation is decided during startup. Skitter's, because the hint
@@ -454,7 +472,10 @@ run(a: &App) -> Result[unit, string]
     // nothing. The route is held in a local for the whole run rather than written inline, so the
     // closure the control keeps outlives every call it answers.
     val shown: &Shown = Shown(None, 1.0)
-    val route: &Fn(Request) -> Routed = req -> route_of(shown, a.routes, req)
+    val route: &Fn(Request) -> Routed = req ->
+        // Whatever a client asks for or an application's route does is shown by a frame.
+        redraw()
+        route_of(shown, a.routes, req)
     val control: Option[&Control] = if a.control == "" then None else
         listen(a.control, Some(window)) match
             Ok(ctl) -> Some(ctl)
@@ -477,7 +498,17 @@ run(a: &App) -> Result[unit, string]
     var typing_in = typist()
     var option = option_key()
 
+    // The event that ended the last sleep, how long that was, and whether the control socket has been
+    // asked since the last frame.
+    var early: Option[Event] = None
+    var rested = 0u64
+    var polled = false
+
+    prepare_wake()
+
     while !stopped
+        // Whether something led to this frame, or it leaves something for the next to show.
+        var busy = false
         val (pw, ph) = window.size_in_pixels()
         val (ww, wh) = window.size()
         val k = scale_of(window.display_scale())
@@ -498,6 +529,7 @@ run(a: &App) -> Result[unit, string]
             have_h = int(ph)
             focused = NOBODY
             keyboard_taken = false
+            busy = true
 
             device match
                 Some(d) ->
@@ -512,12 +544,22 @@ run(a: &App) -> Result[unit, string]
 
         // Before the events, so what a command pushed this frame is drained with them.
         control match
-            Some(ctl) -> ctl.poll()
+            Some(ctl) -> if !polled then ctl.poll()
             None -> ()
 
+        polled = false
+
         loop
-            poll_event() match
+            val next = if early.is_some() then early else poll_event()
+
+            early = None
+
+            next match
                 Some(e) ->
+                    if took_wake(e) then continue
+
+                    busy = true
+
                     if (a.on_event)(e) then continue
 
                     val kind = e.kind()
@@ -570,6 +612,7 @@ run(a: &App) -> Result[unit, string]
         // whole absence.
         if away
             last = ticks_ns()
+            rested = 0
             continue
 
         // **After the events**, so a request a key handler made in this batch is this frame's, and
@@ -586,13 +629,17 @@ run(a: &App) -> Result[unit, string]
             if focused == NOBODY then window.stop_text_input() else window.start_text_input()
 
         val now = ticks_ns()
-        val (dt, stale) = advance(now - last, a.on_frame, seen)
+        val (dt, stale) = advance(now - last, a.on_frame, seen, rested)
+        val still = real(rested) / 1.0e9
 
         last = now
+        rested = 0
+        watch_again()
 
         if stale
             tree = (a.tree)()
             seen = writes()
+            busy = true
 
         c.point(mx, my, down)
         c.chord.keys = modifiers_of(mod_state())
@@ -600,7 +647,7 @@ run(a: &App) -> Result[unit, string]
         // **Asked of the window rather than kept from its events**, so an application whose `on_event`
         // takes one, a window opened behind another and a canvas made anew by a resize all agree.
         c.board.active = has_keyboard(window.flags())
-        c.tick(dt)
+        c.tick(dt, still)
         c.taps.reset()
 
         val bg = (a.ground)()
@@ -637,6 +684,9 @@ run(a: &App) -> Result[unit, string]
         // where the pointer was this frame, or the arrow.
         pointing.follow(c.shape())
 
+        // Asked while the frame's viewports are still on the stage.
+        if showing_live() then busy = true
+
         // A window coordinate, which is what the controlled pointer is in, to the renderer's pixels.
         val to_pixel = if ww > 0 then f32(pw) / f32(ww) else 1.0f32
 
@@ -654,6 +704,36 @@ run(a: &App) -> Result[unit, string]
                 overlay(control, renderer, to_pixel)
                 take_shot(renderer)
                 renderer.present()
+
+        // **What this frame left behind**: a write made while painting, focus a tap moved, a request
+        // recorded for the next frame, a drag that a view may follow with the pointer standing still,
+        // and a command under way on the socket.
+        if writes() != seen || c.focus() != focused || focus_asked.is_some() || shot_to != "" || down ||
+           control.map(ctl -> ctl.active()).unwrap_or(false)
+            busy = true
+
+        val nap = nap_after(busy, c.due())
+
+        if nap.sleeps() && !stopped
+            val slept_from = ticks_ns()
+
+            early = doze(nap, now, look_step(control.is_some()), () ->
+                // A client's arrival raises no event, so the socket is asked while the window rests; and
+                // the system bars of a phone move without one too.
+                control match
+                    Some(ctl) ->
+                        ctl.poll()
+                        polled = true
+                        if ctl.active() || redraw_owed() then return true
+                    None -> ()
+
+                val bars = insets()
+
+                stopped || bars.left != ins.left || bars.top != ins.top || bars.right != ins.right ||
+                    bars.bottom != ins.bottom
+            )
+
+            rested = ticks_ns() - slept_from
 
     // The viewports outlive this call and what they show dies with the renderer.
     stage match
@@ -673,6 +753,15 @@ run(a: &App) -> Result[unit, string]
 
     Ok(())
 end run
+
+// How often a sleeping loop looks for what no event tells it of, in milliseconds, or zero where there is
+// nothing of the kind: a control socket's clients at about the pace a frame would have found them, and a
+// phone's system bars four times a second.
+#if android
+private[ui_sdl] look_step(controlled: bool) -> i32 = if controlled then 16 else 250
+#else
+private[ui_sdl] look_step(controlled: bool) -> i32 = if controlled then 16 else 0
+#endif
 
 // Whether a window with these flags is the one the person is typing at, which is what
 // `Canvas.window_focused` answers.

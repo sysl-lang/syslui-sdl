@@ -1,0 +1,422 @@
+module sh.sysl.ui_sdl
+@tests
+
+// A window at rest: when the loop sleeps, what wakes it, and that nothing is missed on the way. The
+// arithmetic first, then `run` itself on SDL's dummy video driver, with threads for the outside world.
+
+import sh.sysl.ui.*
+import sh.sysl.sdl3.{Event, EventKind, HINT_VIDEO_DRIVER, INIT_VIDEO, init, push_event, set_hint, ticks_ns, user_event}
+import sysl.fs.{make_temp_dir, remove_dir_all}
+import sysl.net.{unix, unix_connect}
+import sysl.path.join
+import sysl.process.pipe
+import sysl.sync.Atomic
+import sysl.text.{Search, from_utf8_lossy}
+import sysl.threads.spawn
+import sysl.time.{millis, sleep}
+
+extern "write" c_write(fd: i32, bytes: *const u8, n: usize) -> isize
+extern "read" c_read(fd: i32, into: *u8, n: usize) -> isize
+
+// ## The decision
+
+private seconds(n: Nap) -> real =
+    n match
+        Awake -> 0.0
+        AtMost(s) -> s
+        Open -> -1.0
+
+@test
+private a_hook_that_says_nothing_is_called_again_at_once()
+    begin_hook()
+    assert_eq(seconds(nap_after(false, None)), 0.0)
+
+@test
+private a_hook_that_rests_sleeps_until_something_happens()
+    begin_hook()
+    rest()
+    assert_eq(seconds(nap_after(false, None)), -1.0)
+    assert_eq(seconds(nap_after(true, None)), 0.0, "but not after a frame something led to")
+
+    begin_hook()
+    assert_eq(seconds(nap_after(false, None)), 0.0, "and saying so lasts one frame")
+
+@test
+private the_soonest_time_is_the_one_slept_to()
+    begin_hook()
+    rest_for(2.0)
+    rest_for(0.5)
+    rest_for(1.0)
+    rest()
+    assert_eq(seconds(nap_after(false, None)), 0.5)
+    assert_eq(seconds(nap_after(false, Some(0.25))), 0.25, "a tooltip due sooner")
+    assert_eq(seconds(nap_after(false, Some(0.75))), 0.5)
+    assert_eq(seconds(nap_after(false, Some(0.0))), 0.0, "an ease under way")
+
+    begin_hook()
+    rest()
+    assert_eq(seconds(nap_after(false, Some(0.75))), 0.75)
+end the_soonest_time_is_the_one_slept_to
+
+@test
+private a_time_already_past_or_never_coming()
+    begin_hook()
+    rest_for(-1.0)
+    assert_eq(seconds(nap_after(false, None)), 0.0)
+
+    begin_hook()
+    rest_for(1.0e300)
+    assert_eq(seconds(nap_after(false, None)), -1.0)
+
+@test
+private a_redraw_beats_a_rest_once()
+    begin_hook()
+    rest()
+    redraw()
+    assert_eq(seconds(nap_after(false, None)), 0.0)
+    assert_eq(seconds(nap_after(false, None)), -1.0)
+
+@test
+private a_wait_is_rounded_up_and_bounded()
+    assert_eq(millis_until(0, 1, 100), 1)
+    assert_eq(millis_until(0, 1_000_000, 100), 1)
+    assert_eq(millis_until(0, 1_000_001, 100), 2)
+    assert_eq(millis_until(5, 5, 100), 0)
+    assert_eq(millis_until(9, 5, 100), 0)
+    assert_eq(millis_until(0, 1_000_000_000, 100), 100)
+
+@test
+private a_rest_is_handed_over_whole_and_moves_no_animation()
+    var told = 0.0
+    val hook: &Fn(real) -> unit = dt -> told = dt
+    val (step, _) = advance(2_010_000_000, hook, writes(), 2_000_000_000)
+
+    assert(told > 2.009 && told < 2.011, s"$told")
+    assert(step > 0.009 && step < 0.011, s"$step")
+end a_rest_is_handed_over_whole_and_moves_no_animation
+
+// ## The loop
+
+// A view that counts how often it is painted, and asks for more frames until it has had `wants`.
+private struct Counted
+    painted: int
+    wants: int
+
+impl View for Counted
+    measure(&self, c: *Canvas, avail: Size) -> Size = avail
+
+    paint(&self, c: *Canvas, r: Rect)
+        self.painted += 1
+        if self.painted < self.wants then redraw()
+
+private counted(wants: int = 0) -> &Counted = Counted(0, wants)
+
+// What a run's closures keep between them: how often the hook ran, the time it was handed, and what
+// events, builds or bytes were counted.
+private struct Tally
+    calls: int
+    heard: real
+    count: int
+    sent: bool
+
+private tally() -> &Tally = Tally(0, 0.0, 0, false)
+
+private open_with(v: &View, on_frame: &Fn(real) -> unit, on_event: &Fn(Event) -> bool = e -> false,
+                  control: string = "")
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    run(app("rest", () -> v, () -> 0u32, width = 120, height = 80, on_event = on_event, on_frame = on_frame,
+            control = control)).unwrap()
+end open_with
+
+// What a thread does to a running loop: wait `ms`, then `stop` it.
+private struct Later
+    ms: Atomic[int]
+
+private var later: Later = Later(Atomic(0))
+
+private stop_later(l: *Later) -> unit
+    sleep(millis(i64(l.ms.load())))
+    stop()
+
+private stop_after(ms: int)
+    later.ms.store(ms)
+    assert(spawn(&stop_later, &later).is_some())
+
+@test
+private an_application_with_no_hook_draws_its_picture_and_rests()
+    val v = counted()
+
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    stop_after(600)
+    run(app("rest", () -> v, () -> 0u32, width = 120, height = 80)).unwrap()
+
+    assert(v.painted >= 2, "painted")
+    assert(v.painted < 15, s"and then left alone: ${v.painted}")
+end an_application_with_no_hook_draws_its_picture_and_rests
+
+@test
+private a_hook_that_never_rests_is_called_every_frame()
+    val v = counted()
+    val t = tally()
+
+    open_with(v, dt ->
+        t.calls += 1
+        if t.calls == 200 then stop()
+    )
+
+    assert_eq(t.calls, 200)
+    assert_eq(v.painted, 200)
+end a_hook_that_never_rests_is_called_every_frame
+
+@test
+private a_timed_rest_calls_the_hook_on_time()
+    val v = counted()
+    val t = tally()
+    val began = ticks_ns()
+
+    // Longer than the quarter second a frame's step is held to, which a sleep is not.
+    open_with(v, dt ->
+        t.calls += 1
+        t.heard += dt
+        rest_for(0.4)
+        if t.heard >= 1.2 then stop()
+    )
+
+    val took = real(ticks_ns() - began) / 1.0e9
+
+    assert(t.calls < 20, s"${t.calls} calls")
+    assert(took >= 1.2 && took < 5.0, s"$took seconds")
+end a_timed_rest_calls_the_hook_on_time
+
+@test
+private a_view_that_asks_for_frames_gets_them()
+    val v = counted(40)
+
+    stop_after(1500)
+    open_with(v, dt -> rest())
+    assert(v.painted >= 40 && v.painted < 60, s"${v.painted}")
+end a_view_that_asks_for_frames_gets_them
+
+@test
+private a_write_made_while_painting_is_shown()
+    val n = signal(0)
+    val t = tally()
+
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    stop_after(500)
+    run(app("rest", () ->
+        t.count += 1
+        Writes(n)
+    , () -> 0u32, width = 120, height = 80)).unwrap()
+
+    assert_eq(n.read(), 5)
+    assert(t.count >= 6, s"${t.count}")
+end a_write_made_while_painting_is_shown
+
+// A view that writes what it is built from as it is painted, until it has done so five times.
+private struct Writes
+    n: &Signal[int]
+
+impl View for Writes
+    measure(&self, c: *Canvas, avail: Size) -> Size = avail
+    paint(&self, c: *Canvas, r: Rect) = if self.n.read() < 5 then self.n.set(self.n.read() + 1)
+
+// ### Waking
+
+// Two sides that take turns: a thread bumps `asked` and wakes the loop, and the loop answers in `heard`.
+private struct Turns
+    asked: Atomic[int]
+    heard: Atomic[int]
+
+private var turns: Turns = Turns(Atomic(0), Atomic(0))
+
+private const ROUNDS: int = 2000
+
+// **The next wake goes out the moment the last was heard**, which is while the loop is on its way back to
+// sleep: a wake that could be lost between looking and waiting would leave both sides waiting for good.
+private take_turns(t: *Turns) -> unit
+    for i in 1..ROUNDS
+        t.asked.store(i)
+        wake()
+
+        while t.heard.load() != i
+            ()
+
+@test
+private no_wake_is_lost_between_looking_and_sleeping()
+    val v = counted()
+    val t = tally()
+
+    turns.asked.store(0)
+    turns.heard.store(0)
+    assert(spawn(&take_turns, &turns).is_some())
+
+    open_with(v, dt ->
+        val now = turns.asked.load()
+
+        turns.heard.store(now)
+        rest()
+        if now == ROUNDS then stop()
+    , on_event = e ->
+        e.kind() match
+            EventKind.Other(_) -> t.count += 1
+            _ -> ()
+        false
+    )
+
+    assert_eq(turns.heard.load(), ROUNDS)
+    assert_eq(t.count, 0, "the application never sees the loop's own event")
+end no_wake_is_lost_between_looking_and_sleeping
+
+@test
+private an_event_of_the_programs_own_still_reaches_it()
+    val v = counted()
+    val t = tally()
+
+    open_with(v, dt ->
+        rest_for(0.05)
+
+        if !t.sent
+            t.sent = true
+            push_event(user_event(7))
+    , on_event = e ->
+        if e.kind() == EventKind.User
+            t.count += int(e.user_code())
+            stop()
+        false
+    )
+
+    assert_eq(t.count, 7)
+end an_event_of_the_programs_own_still_reaches_it
+
+// ### Descriptors
+
+private struct Line
+    fd: Atomic[int]
+    sent: Atomic[long]
+
+private var line: Line = Line(Atomic(-1), Atomic(0))
+
+// Four bytes, a tenth of a second apart.
+private feed(l: *Line) -> unit
+    var b: u8 = 65
+
+    for i in 0..<4
+        sleep(millis(100))
+        l.sent.store(long(ticks_ns()))
+        c_write(i32(l.fd.load()), &b, 1)
+
+@test
+private a_watched_descriptor_wakes_the_loop_each_time()
+    val v = counted()
+    val (r, w) = pipe().unwrap()
+    val fd = r.fd().unwrap()
+    val t = tally()
+
+    line.fd.store(w.fd().unwrap())
+    watch(fd).unwrap()
+    watch(fd).unwrap()
+    assert(spawn(&feed, &line).is_some())
+
+    open_with(v, dt ->
+        t.calls += 1
+        rest()
+
+        // The first calls are the window opening, and a read then would wait on an empty pipe.
+        if line.sent.load() != 0
+            var b: u8 = 0
+
+            t.count += int(c_read(i32(fd), &b, 1))
+            line.sent.store(0)
+        if t.count == 4 then stop()
+    )
+
+    unwatch(fd)
+    unwatch(fd)
+    assert_eq(t.count, 4)
+    assert(t.calls < 40, s"${t.calls} calls for four bytes")
+end a_watched_descriptor_wakes_the_loop_each_time
+
+@test
+private a_descriptor_left_unread_is_asked_about_again()
+    val v = counted()
+    val (r, w) = pipe().unwrap()
+    val fd = r.fd().unwrap()
+    var b: u8 = 65
+    val t = tally()
+
+    c_write(i32(w.fd().unwrap()), &b, 1)
+    watch(fd).unwrap()
+
+    open_with(v, dt ->
+        t.calls += 1
+        rest()
+        if t.calls == 30 then stop()
+    )
+
+    unwatch(fd)
+    assert_eq(t.calls, 30)
+end a_descriptor_left_unread_is_asked_about_again
+
+@test
+private an_unwatched_descriptor_wakes_nothing()
+    val v = counted()
+    val (r, w) = pipe().unwrap()
+    var b: u8 = 65
+    val t = tally()
+
+    watch(r.fd().unwrap()).unwrap()
+    unwatch(r.fd().unwrap())
+    c_write(i32(w.fd().unwrap()), &b, 1)
+    stop_after(400)
+
+    open_with(v, dt ->
+        t.calls += 1
+        rest()
+    )
+
+    assert(t.calls < 15, s"${t.calls}")
+end an_unwatched_descriptor_wakes_nothing
+
+@test
+private a_descriptor_that_is_not_open_is_refused()
+    assert(watch(9999).is_err())
+
+// ### The control socket
+
+private struct Caller
+    at: string
+    answer: string
+
+private var caller_done: Atomic[int] = Atomic(0)
+private var caller_at: Atomic[int] = Atomic(0)
+
+// A client of its own thread, which finds the window asleep. The socket is named by the number in
+// `caller_at`, a string being no thing to hand across.
+private call_in(n: *Atomic[int]) -> unit
+    sleep(millis(400))
+
+    val s = unix_connect(unix(s"/tmp/syslui-rest-${n.load()}.sock").unwrap()).unwrap()
+
+    s.send_all("POST /click?ref=save HTTP/1.1\r\nHost: app\r\nContent-Length: 0\r\n\r\n".bytes).unwrap()
+
+    var into = [0u8; 512]
+    val got = s.recv(into[..]).unwrap_or(0)
+
+    caller_done.store(if from_utf8_lossy(into[0..<got]).contains("200") then 1 else 2)
+    stop()
+end call_in
+
+@test
+private a_client_of_the_socket_finds_a_resting_window()
+    val n = int(ticks_ns() % 1_000_000_000)
+    val taps = signal(0)
+    val v = column([button("Save", () -> taps.set(taps.read() + 1)).named("save")])
+
+    caller_at.store(n)
+    caller_done.store(0)
+    assert(spawn(&call_in, &caller_at).is_some())
+    open_with(v, dt -> rest(), control = s"/tmp/syslui-rest-$n.sock")
+    assert_eq(caller_done.load(), 1)
+    assert_eq(taps.read(), 1)
+end a_client_of_the_socket_finds_a_resting_window
