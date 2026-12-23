@@ -5,7 +5,9 @@ module sh.sysl.ui_sdl
 // arithmetic first, then `run` itself on SDL's dummy video driver, with threads for the outside world.
 
 import sh.sysl.ui.*
-import sh.sysl.sdl3.{EVENT_USER, Event, EventKind, HINT_VIDEO_DRIVER, INIT_VIDEO, init, push_event, set_hint, ticks_ns, user_event}
+import sh.sysl.sdl3.{EVENT_USER, EVENT_WINDOW_EXPOSED, Event, EventKind, HINT_VIDEO_DRIVER, INIT_VIDEO, MouseButton,
+                     init, mouse_button_event, mouse_motion_event, poll_event, push_event, quit, register_events,
+                     set_hint, ticks_ns, user_event, user_event_of}
 import sysl.fs.{make_temp_dir, remove_dir_all}
 import sysl.net.{unix, unix_connect}
 import sysl.path.join
@@ -221,7 +223,204 @@ impl View for Writes
     measure(&self, c: *Canvas, avail: Size) -> Size = avail
     paint(&self, c: *Canvas, r: Rect) = if self.n.read() < 5 then self.n.set(self.n.read() + 1)
 
+// ### Events and clocks, with the window asleep
+
+// A view that keeps what it was last painted with: when, where, and the value it was built from.
+private struct Seen
+    painted: int
+    at: u64
+    r: Rect
+    value: int
+
+private struct Watching
+    seen: &Seen
+    value: int
+
+impl View for Watching
+    measure(&self, c: *Canvas, avail: Size) -> Size = avail
+
+    paint(&self, c: *Canvas, r: Rect)
+        self.seen.painted += 1
+        self.seen.at = ticks_ns()
+        self.seen.r = r
+        self.seen.value = self.value
+
+private seen() -> &Seen = Seen(0, 0, Rect(0, 0, 0, 0), 0)
+
+// What a thread sends a sleeping loop: `what`, after four tenths of a second, and a `stop` some time later.
+private struct Sender
+    what: Atomic[int]
+    then_ms: Atomic[int]
+    sent_at: Atomic[long]
+
+private var sender: Sender = Sender(Atomic(0), Atomic(0), Atomic(0))
+
+private const EXPOSE: int = 0
+private const USER: int = 1
+private const MOVE: int = 2
+private const SECONDARY: int = 3
+
+private send(s: *Sender) -> unit
+    sleep(millis(400))
+    s.sent_at.store(long(ticks_ns()))
+
+    val what = s.what.load()
+
+    push_event(
+        if what == EXPOSE then user_event_of(EVENT_WINDOW_EXPOSED, 0)
+        elif what == USER then user_event(9)
+        elif what == MOVE then mouse_motion_event(0, 0, 0, 20.0, 12.0, 0.0, 0.0)
+        else mouse_button_event(0, 0, MouseButton.Right, true, 1, 20.0, 12.0)
+    )
+    sleep(millis(i64(s.then_ms.load())))
+    stop()
+end send
+
+private send_then_stop(what: int, ms: int)
+    sender.what.store(what)
+    sender.then_ms.store(ms)
+    sender.sent_at.store(0)
+    assert(spawn(&send, &sender).is_some())
+
+// How long after the event was sent the last frame was painted, in seconds.
+private last_frame_after(s: &Seen) -> real = (real(s.at) - real(sender.sent_at.load())) / 1.0e9
+
+@test
+private an_uncovered_window_is_drawn_again()
+    val s = seen()
+    val t = tally()
+
+    send_then_stop(EXPOSE, 300)
+    open_with(Watching(s, 0), dt -> rest(), on_event = e ->
+        if e.kind() == EventKind.WindowExposed && sender.sent_at.load() != 0
+            t.sent = true
+            t.count = s.painted
+        false
+    )
+
+    assert(t.sent, "the event arrived")
+    assert(s.painted > t.count, "and was drawn for")
+    assert(s.painted < t.count + 6, s"and then the window rested: ${s.painted - t.count}")
+end an_uncovered_window_is_drawn_again
+
+@test
+private a_window_resized_in_its_sleep_is_drawn_at_its_new_size()
+    val s = seen()
+
+    send_then_stop(USER, 300)
+    open_with(Watching(s, 0), dt -> rest(), on_event = e ->
+        if e.kind() == EventKind.User then window().unwrap().set_size(200, 150)
+        false
+    )
+
+    assert_eq(s.r.w, 200)
+    assert_eq(s.r.h, 150)
+end a_window_resized_in_its_sleep_is_drawn_at_its_new_size
+
+// The pointer comes to a button and stops. The hover eases, the loop sleeps, and half a second after the
+// pointer stopped, with no event at all, there is a frame for the tip; then nothing more is due.
+@test
+private a_tooltip_due_in_the_sleep_is_drawn_on_time()
+    val s = seen()
+    val v = column([button("Save", () -> ()).frame(60, 24).tooltip("Keep it"), Watching(s, 0)])
+
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    send_then_stop(MOVE, 1200)
+    run(app("rest", () -> v, () -> 0u32, width = 200, height = 120)).unwrap()
+
+    val after = last_frame_after(s)
+
+    assert(after >= 0.49 && after < 1.0, s"the last frame came $after seconds after the pointer")
+end a_tooltip_due_in_the_sleep_is_drawn_on_time
+
+// A view may act on a button held still, whichever button it is.
+@test
+private a_held_secondary_button_keeps_the_window_drawing()
+    val s = seen()
+
+    send_then_stop(SECONDARY, 500)
+    open_with(Watching(s, 0), dt -> rest())
+
+    val after = last_frame_after(s)
+
+    assert(after > 0.4, s"the last frame came $after seconds after the press")
+end a_held_secondary_button_keeps_the_window_drawing
+
+// The write is made after `rest()`, and is the last thing that happens: the tree is built from it, and
+// painted, before the window sleeps.
+@test
+private a_write_after_rest_is_shown()
+    val s = seen()
+    val n = signal(0)
+    val t = tally()
+
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    stop_after(500)
+    run(app("rest", () -> Watching(s, n.read()), () -> 0u32, width = 120, height = 80, on_frame = dt ->
+        t.calls += 1
+        rest()
+        if !t.sent && t.calls == 2
+            t.sent = true
+            n.set(7)
+    )).unwrap()
+
+    assert(t.sent, "written")
+    assert_eq(s.value, 7)
+    assert(t.calls >= 3, "with the frame after it")
+    assert(t.calls < 15, s"and then rest: ${t.calls}")
+end a_write_after_rest_is_shown
+
 // ### Waking
+
+// SDL started again hands its types out from the beginning, so the ones the program takes then are the
+// ones an earlier run had, and they are the program's.
+@test
+private a_type_the_program_reserves_between_runs_is_its_own()
+    val v = counted()
+    val t = tally()
+
+    open_with(v, dt -> stop())
+    quit()
+    assert(init(INIT_VIDEO))
+
+    val first = register_events(1).unwrap()
+    val second = register_events(1).unwrap()
+
+    open_with(v, dt ->
+        rest_for(0.05)
+        t.calls += 1
+
+        if !t.sent
+            t.sent = true
+            push_event(user_event_of(first, 0))
+            push_event(user_event_of(second, 0))
+        if t.calls == 20 then stop()
+    , on_event = e ->
+        if e.kind() == EventKind.of(first) || e.kind() == EventKind.of(second) then t.count += 1
+        false
+    )
+
+    assert_eq(t.count, 2)
+end a_type_the_program_reserves_between_runs_is_its_own
+
+// A wake sent as a run ends is not left for whoever reads SDL's queue next.
+@test
+private a_run_leaves_no_wake_on_the_queue()
+    open_with(counted(), dt ->
+        stop()
+        wake()
+    )
+
+    loop
+        poll_event() match
+            Some(e) -> e.kind() match
+                EventKind.Other(k) -> assert(k <= EVENT_USER, "a wake was left behind")
+                _ -> ()
+            None -> break
+
+    wake()
+    assert(poll_event().is_none(), "and one sent afterwards goes nowhere")
+end a_run_leaves_no_wake_on_the_queue
 
 // Two sides that take turns: a thread bumps `asked` and wakes the loop, and the loop answers in `heard`.
 private struct Turns
@@ -406,6 +605,74 @@ private an_unwatched_descriptor_wakes_nothing()
 
     assert(t.calls < 15, s"${t.calls}")
 end an_unwatched_descriptor_wakes_nothing
+
+// A descriptor at its end is always ready, and one given back at its end lets the window rest again.
+@test
+private a_descriptor_given_back_at_its_end_lets_the_loop_rest()
+    val v = counted()
+    var (r, w) = pipe().unwrap()
+    val fd = r.fd().unwrap()
+    val t = tally()
+
+    w.close().unwrap()
+    watch(fd).unwrap()
+    stop_after(500)
+
+    open_with(v, dt ->
+        t.calls += 1
+        rest()
+
+        var b: u8 = 0
+
+        if !t.sent && c_read(i32(fd), &b, 1) == 0
+            t.sent = true
+            unwatch(fd)
+    )
+
+    assert(t.sent, "the end was seen")
+    assert(t.calls < 15, s"${t.calls}")
+end a_descriptor_given_back_at_its_end_lets_the_loop_rest
+
+// **Closed without `unwatch`, and its number the next descriptor's**: watching that one is watching
+// something the kernel's set has never held, though the number was already here.
+@test
+private a_number_closed_and_opened_again_is_watched_again()
+    val v = counted()
+    var (r, w) = pipe().unwrap()
+    val fd = r.fd().unwrap()
+    val t = tally()
+
+    watch(fd).unwrap()
+    r.close().unwrap()
+
+    val (r2, w2) = pipe().unwrap()
+
+    assert_eq(r2.fd().unwrap(), fd, "the number came round")
+    line.fd.store(w2.fd().unwrap())
+    line.sent.store(0)
+    watch(fd).unwrap()
+    assert(spawn(&feed, &line).is_some())
+
+    val began = ticks_ns()
+
+    // The bytes are all sent within half a second, so a call at three is one nothing else brought.
+    open_with(v, dt ->
+        rest_for(3.0)
+
+        if line.sent.load() != 0
+            var b: u8 = 0
+
+            t.count += int(c_read(i32(fd), &b, 1))
+            line.sent.store(0)
+        if t.count == 4 then stop()
+    )
+
+    val took = real(ticks_ns() - began) / 1.0e9
+
+    unwatch(fd)
+    assert_eq(t.count, 4)
+    assert(took < 2.5, s"$took seconds")
+end a_number_closed_and_opened_again_is_watched_again
 
 @test
 private a_descriptor_that_is_not_open_is_refused()

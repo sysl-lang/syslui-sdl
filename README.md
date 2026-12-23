@@ -248,12 +248,13 @@ on_frame = dt -> if playing.read() then step(dt) else rest()
 ```
 
 Input and every other window event wake it, as does the toolkit's own next change: an ease under way, a
-tooltip about to appear. Three calls are for the rest:
+tooltip about to appear. These calls are for the rest:
 
 | | |
 |---|---|
 | `wake()` | from any thread: `on_frame` runs and a frame is drawn. Never lost, wherever the loop is |
 | `watch(fd)`, `unwatch(fd)` | wake whenever a descriptor has something to read, a terminal's `Pty.fd()` say. `on_frame` reads it; one left unread, or at its end, is asked about again every frame, so `unwatch` it before closing it |
+| `stop()` | from any thread once `run` has been called: the loop ends, asleep or not |
 | `redraw()` | on the loop's thread: one more frame, for a view that draws from a clock or from state no signal holds |
 
 After a sleep `on_frame` is handed the whole time that passed, while an animation starting then has had

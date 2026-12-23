@@ -255,6 +255,7 @@ private frame_on(r: &Rig, c: *PlutoCanvas, tree: &View, after: &Fn(&plutovg.Canv
     r.vg.scale(f32(r.k), f32(r.k))
     paint_frame(tree, c, frame_rect(r.w, r.h, r.k, 0, 0, 0, 0), controlled)
     last_placed = s.placed.len()
+    last_live = showing_live()
     after(r.vg)
     r.ui.update(as_ptr(r.surf.data()), i32(r.surf.stride()))
     s.draw_all()
@@ -270,6 +271,9 @@ end frame_on
 
 // How many viewports the last `frame_on` placed, read before the composite empties the list.
 private var last_placed: usize = 0
+
+// Whether one of them was live, asked where `run` asks it.
+private var last_live: bool = false
 
 // `(r, g, b)` of a pixel of an ARGB surface.
 private rgb_at(s: &Surface, x: int, y: int) -> (int, int, int)
@@ -323,6 +327,32 @@ a_panel_is_opaque_and_the_viewport_shows_through()
     expect_rgb(out, 140, 50, 0, 255, 0, "the panel's first")
     expect_rgb(out, 0, 0, 255, 0, 0, "the corner")
     expect_rgb(out, 199, 99, 0, 255, 0, "the far corner")
+
+// A viewport keeps the window drawing unless it says it need not, and only while it is on screen.
+@test
+a_live_viewport_on_screen_is_one_that_keeps_the_window_drawing()
+    assert(!showing_live(), "an application with no stage has none")
+
+    if !can_use_gpu("live") then return
+
+    val dev = device_for_tests()
+    val r = rig(dev, offscreen_gpu_renderer(dev).unwrap(), 200, 100, 1.0)
+    val red: &Fn(ViewportFrame) -> unit = f -> f.pass(1.0, 0.0, 0.0).unwrap().finish()
+
+    frame_of(r, viewport(red))
+    assert(last_live, "live unless told otherwise")
+
+    val still = frame_of(r, viewport(red, live = false))
+
+    assert(!last_live, "told otherwise")
+    expect_rgb(still, 100, 50, 255, 0, 0, "and drawn all the same")
+
+    frame_of(r, row([viewport(red, live = false).flex(), viewport(red).flex()]))
+    assert(last_live, "one of two is enough")
+
+    frame_of(r, spacer())
+    assert(!last_live, "one that is not in the tree keeps nothing going")
+end a_live_viewport_on_screen_is_one_that_keeps_the_window_drawing
 
 // The equation, on every pixel: what comes out is the surface's premultiplied colour plus red scaled by
 // what the surface left uncovered. Anti-aliased text and a half-transparent fill are on the surface, so

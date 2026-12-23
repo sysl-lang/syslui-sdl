@@ -170,7 +170,7 @@ app(title: string, tree: &Fn() -> &View, ground: &Fn() -> u32, width: int = 900,
 var stopped: bool = false
 
 // End the frame loop. An application calls this from a button, a shortcut or a menu. It wakes a loop
-// that is asleep, so the window closes at once.
+// that is asleep, so the window closes at once, and it may be called from any thread once `run` has been.
 stop()
     stopped = true
     wake()
@@ -414,6 +414,10 @@ private[ui_sdl] const NO_POINTER: int = -1
 // round**: once the picture stands and `on_frame` rests, the loop sleeps until something happens.
 // `rest.sysl` has the whole of when.
 run(a: &App) -> Result[unit, string]
+    // **First, so that a `stop` from another thread while the window is being opened is kept** rather than
+    // undone here, which would leave a resting window that nothing closes.
+    stopped = false
+
     // **Before `init`, because a hint is read when the thing it configures is created**, and on
     // Android the activity's orientation is decided during startup. Skitter's, because the hint
     // alone is not enough — `SDLActivity.setOrientationBis` only promotes "all four allowed" into
@@ -449,7 +453,6 @@ run(a: &App) -> Result[unit, string]
         None -> window.create_renderer().expect("a renderer")
 
     renderer.set_vsync(true)
-    stopped = false
 
     // The surface, its canvas and the texture are the size of the window in **pixels**, and all
     // three are rebuilt when that changes — which on a phone means when it is turned. They start at
@@ -706,9 +709,10 @@ run(a: &App) -> Result[unit, string]
                 renderer.present()
 
         // **What this frame left behind**: a write made while painting, focus a tap moved, a request
-        // recorded for the next frame, a drag that a view may follow with the pointer standing still,
-        // and a command under way on the socket.
+        // recorded for the next frame, a button held, since a view may act on that with the pointer
+        // standing still, and a command under way on the socket.
         if writes() != seen || c.focus() != focused || focus_asked.is_some() || shot_to != "" || down ||
+           c.held(PointerButton.Secondary) || c.held(PointerButton.Middle) ||
            control.map(ctl -> ctl.active()).unwrap_or(false)
             busy = true
 
@@ -734,6 +738,8 @@ run(a: &App) -> Result[unit, string]
             )
 
             rested = ticks_ns() - slept_from
+
+    retire_wake()
 
     // The viewports outlive this call and what they show dies with the renderer.
     stage match

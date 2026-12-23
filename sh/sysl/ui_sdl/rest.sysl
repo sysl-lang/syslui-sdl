@@ -1,7 +1,7 @@
 module sh.sysl.ui_sdl
 
-import sh.sysl.sdl3.{Event, EventKind, EVENT_USER, push_event, register_events, ticks_ns, user_event_of, wait_event,
-                     wait_event_timeout}
+import sh.sysl.sdl3.{Event, EventKind, EVENT_USER, flush_events, push_event, register_events, ticks_ns, user_event_of,
+                     wait_event, wait_event_timeout}
 import sysl.buf.{Buf, buf}
 import sysl.fs.{IoError, from_errno}
 import sysl.io.poll
@@ -76,17 +76,25 @@ wake()
         if kind != 0 then push_event(user_event_of(kind, 0))
 end wake
 
-// Reserve the wake's event type, once in a process. SDL hands out types from `EVENT_USER` upward, and that
-// one is what a program's own `user_event` pushes, so it is passed over.
+// Reserve the wake's event type, for one `run`. SDL hands out types from `EVENT_USER` upward, and that one
+// is what a program's own `user_event` pushes, so it is passed over.
+//
+// **Each run reserves its own**, because SDL's `quit` forgets what it handed out: a type kept from before
+// one would be given again to whoever asked next, and their events taken for wakes.
 private[ui_sdl] prepare_wake()
-    if wake_kind.load() != 0 then return
-
     var kind = register_events(1)
 
     if kind == Some(EVENT_USER) then kind = register_events(1)
 
     wake_kind.store(kind.unwrap_or(0))
 end prepare_wake
+
+// Give the type up as `run` ends, with any wake still on the queue, which nobody else would know for one.
+private[ui_sdl] retire_wake()
+    val kind = wake_kind.swap(0)
+
+    if kind != 0 then flush_events(EventKind.of(kind), EventKind.of(kind))
+end retire_wake
 
 // Whether `e` is the loop's own wake, which no application sees; and if so it is no longer owed. Clearing
 // it as the event comes off the queue is what makes a wake sent from here on push another.
@@ -138,7 +146,13 @@ end look_out
 //
 // Called on the loop's thread, before `run` or during it. Watching one twice is watching it once.
 watch(fd: int) -> Result[unit, IoError]
-    if watched.view().contains(fd) then return Ok(())
+    // **The number may be a new descriptor's**: one closed without `unwatch` left the kernel's set as it
+    // closed, and its number goes to the next one opened. So a number already here is armed again, and
+    // where the kernel no longer knows it, it is registered afresh.
+    if watched.view().contains(fd)
+        if watcher.unwrap().poller.modify(fd, [Readable], u64(fd), OneShot).is_ok() then return Ok(())
+
+        forget(fd)
 
     if watcher.is_none()
         val made: &sync Watcher = Watcher(Poller.open()?)
