@@ -5,7 +5,9 @@ import sh.sysl.sdl3.{Event, EventKind, HINT_MAC_OPTION_AS_ALT, get_hint, reset_h
                      KMOD_ALT, KMOD_CTRL, KMOD_GUI, KMOD_MODE, SCANCODE_BACKSPACE, SCANCODE_DELETE,
                      SCANCODE_LEFT, SCANCODE_RIGHT, SCANCODE_UP, SCANCODE_DOWN, SCANCODE_HOME,
                      SCANCODE_END, SCANCODE_RETURN, SCANCODE_TAB, SCANCODE_ESCAPE, SCANCODE_INSERT,
-                     SCANCODE_PAGEUP, SCANCODE_PAGEDOWN, SCANCODE_F1, SCANCODE_F12}
+                     SCANCODE_PAGEUP, SCANCODE_PAGEDOWN, SCANCODE_F1, SCANCODE_F12, KMOD_NONE, KMOD_SHIFT}
+import sh.sysl.sdl3.c.get_key_from_scancode
+import sysl.unicode.is_alpha
 
 // SDL's keyboard, as syslUI's.
 //
@@ -21,7 +23,8 @@ import sh.sysl.sdl3.{Event, EventKind, HINT_MAC_OPTION_AS_ALT, get_hint, reset_h
 //
 // **A chord is the exception**: Ctrl, or Cmd on a Mac, with a letter, digit or punctuation key is not
 // typing, so `key_press` delivers it as a `Press` of `Key.Typed` with the modifiers, named by the
-// layout's keycode. Alt with one is a chord only for a view that asked with `Canvas.meta_keys`.
+// layout's keycode, or with Shift by the layout's shifted character (`shifted_name`). Alt with one is a
+// chord only for a view that asked with `Canvas.meta_keys`.
 //
 // **Everything else answers `None` and stays the application's**, through `on_event`.
 
@@ -102,18 +105,49 @@ private is_chord(mods: u16, meta: bool) -> bool
 #endif
 end is_chord
 
-// `key_press`, for a view that has asked for Alt as Meta when `meta` says so.
-private[ui_sdl] key_press_as(sc: i32, code: u32, mods: u16, meta: bool) -> Option[Press]
+// The keycode a chord is named by: `code` as the event carried it, or what the same key makes with Shift,
+// so Ctrl+Shift+- is `_` and Meta+Shift+. is `>` on a US keyboard. `layout` answers the key's keycode
+// under a modifier mask.
+//
+// **The event's keycode stands, Shift or not, in four cases.** Command is held, so Cmd+Shift+= is still
+// `=`. The key is an ASCII letter, or a letter whose shifted character is a letter too. The layout's
+// unshifted character is not `code`, which is SDL naming the key by another layout -- a Latin letter or a
+// US punctuation mark on a Cyrillic key, a digit on a French number row -- whose shifted character this
+// layout cannot answer. Or the shifted key has no character.
+private shifted_name(code: u32, mods: u16, layout: &Fn(u16) -> u32) -> u32
+    if (mods & KMOD_SHIFT) == 0 || (mods & KMOD_GUI) != 0 then return code
+    if chord_char(code).is_none() || is_ascii_letter(code) then return code
+    if layout(KMOD_NONE) != code then return code
+
+    val shifted = layout(KMOD_SHIFT)
+
+    if chord_char(shifted).is_none() || is_alpha(char(code)) && is_alpha(char(shifted)) then return code
+    shifted
+end shifted_name
+
+private is_ascii_letter(code: u32) -> bool =
+    code >= u32('a') && code <= u32('z') || code >= u32('A') && code <= u32('Z')
+
+// `key_press_as` over a layout given by the caller.
+private[ui_sdl] key_press_on(sc: i32, code: u32, mods: u16, meta: bool, layout: &Fn(u16) -> u32) -> Option[Press]
     press_of(sc, mods) match
         Some(p) -> Some(p)
         None ->
             if !is_chord(mods, meta) then return None
             val m = modifiers_of(mods)
-            chord_char(code).map(t -> Press(Key.Typed(t), m.shift, m.ctrl, m.alt, m.cmd))
-end key_press_as
+            chord_char(shifted_name(code, mods, layout)).map(t -> Press(Key.Typed(t), m.shift, m.ctrl, m.alt, m.cmd))
+end key_press_on
+
+// `key_press`, for a view that has asked for Alt as Meta when `meta` says so.
+private[ui_sdl] key_press_as(sc: i32, code: u32, mods: u16, meta: bool) -> Option[Press] =
+    key_press_on(sc, code, mods, meta, held -> get_key_from_scancode(sc, held, false))
 
 // A key-down as a view should hear it: a mapped key as `press_of` answers, and otherwise a letter, digit
 // or punctuation key held with Command (a Mac) or Control as a `Press` of `Key.Typed` with the modifiers.
+//
+// **With Shift and no Command a key that is not a letter is named by its shifted character**, asked of the
+// current keyboard layout; `shift` stays set. A letter is named in lower case, and a chord with Command by
+// the key's own keycode.
 //
 // **Plain typing stays text input only**: a key with neither held answers `None`, so nothing is
 // delivered twice, and Option or AltGr compositions still arrive through text input. **Control on a Mac
