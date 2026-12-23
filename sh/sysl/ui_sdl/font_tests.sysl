@@ -3,6 +3,7 @@ module sh.sysl.ui_sdl
 
 import sh.sysl.plutovg
 import sh.sysl.ui.{Rect, font_style, text}
+import sysl.buf.{Buf, buf}
 import sysl.fs.{remove_dir_all, temp_dir, write_text}
 
 // A new directory holding empty files of these names, which is all `font_family` looks at. The test
@@ -94,6 +95,59 @@ private an_application_takes_the_faces_beside_its_font_unless_it_names_them()
     assert(plain.styles == None, "found beside the font")
     assert(none.styles == Some(font_files()), "and made, for one that says there are none")
 end an_application_takes_the_faces_beside_its_font_unless_it_names_them
+
+@test
+private a_fallback_the_application_names_must_be_a_file()
+    val path = system_font()
+    val missing: Buf[FontFile] = buf()
+
+    missing.push(font_file("/nowhere/at-all.ttf"))
+    assert_eq(open_faces(path, None, Some(missing)).unwrap_err(), "there is no font at /nowhere/at-all.ttf")
+    assert_eq(open_faces(path, None, Some(buf())).unwrap().fallbacks.len(), 0usize, "and none is none")
+end a_fallback_the_application_names_must_be_a_file
+
+// A file that is no font is a face with nothing in it: the text comes out as if it were not named.
+@test
+private a_fallback_that_is_no_font_is_passed_over()
+    val dir = temp_dir("ui_sdl_fallback").unwrap()
+    val path = dir + "/words.ttf"
+
+    write_text(path, "not a font at all").unwrap()
+
+    val named: Buf[FontFile] = buf()
+
+    named.push(font_file(path))
+
+    val s = plutovg.surface(60, 40).unwrap()
+    var with_it = open_faces(system_font(), None, Some(named)).unwrap().canvas(plutovg.canvas(s).unwrap(), 20.0)
+    var without = open_faces(system_font(), None, Some(buf())).unwrap().canvas(plutovg.canvas(s).unwrap(), 20.0)
+
+    assert_eq(with_it.text_size("a\u{10FFFD}b"), without.text_size("a\u{10FFFD}b"))
+    remove_dir_all(dir).unwrap()
+end a_fallback_that_is_no_font_is_passed_over
+
+// **This one says something only on a machine with a Han face in the list**, which every Mac is; on one
+// with none it has nothing to look at and passes.
+@test
+private the_machines_own_fallbacks_draw_han()
+    var able = false
+
+    for f in system_fallbacks().view()
+        if f.path.contains("Hiragino") || f.path.contains("CJK") then able = true
+
+    if !able then return
+
+    val drawn = plutovg.surface(80, 40).unwrap()
+    val boxed = plutovg.surface(80, 40).unwrap()
+    var a = open_faces(system_font(), None).unwrap().canvas(plutovg.canvas(drawn).unwrap(), 20.0)
+    var b = open_faces(system_font(), None, Some(buf())).unwrap().canvas(plutovg.canvas(boxed).unwrap(), 20.0)
+
+    a.text(Rect(0, 0, 80, 40), "漢字")
+    b.text(Rect(0, 0, 80, 40), "漢字")
+    assert(drawn.data() != boxed.data(), "not two boxes")
+    assert_eq(a.text_size("漢字").w, 40, "each an em wide")
+    assert_eq(a.text_size("漢字").h, a.text_size("a").h, "on a line no taller")
+end the_machines_own_fallbacks_draw_han
 
 // The faces reach the canvas in the right places: each style is drawn exactly as PlutoVG draws the
 // file found for it.

@@ -114,6 +114,17 @@ texture are the same call. Three things are left, and all three are handled here
 
   `font_family(path)` is the search, for a program that wants to change part of what it finds. A file
   named in `styles` that will not open is an `Err` from `run`, as `font` itself is.
+- **What the font lacks**: Han, kana, Hangul, symbols and colour emoji. `run` looks in the fonts the
+  machine has for them, `system_fallbacks()`: Hiragino, Apple SD Gothic, Apple Symbols, STIX Two Math and
+  Apple Color Emoji on a Mac, Noto and DejaVu where Debian, Fedora, Arch and Android put them. Each is
+  mapped into memory the first time a character is missing. An application gives its own list, in order,
+  or an empty one for none:
+
+  ```
+  app(…, fallbacks = Some(faces))       // faces: Buf[FontFile]
+  ```
+
+  A canvas a program makes for itself takes `mapped_fallback(file)` for each.
 
 ## Scrolling: a finger, the wheel and a trackpad (since 0.2.2)
 
