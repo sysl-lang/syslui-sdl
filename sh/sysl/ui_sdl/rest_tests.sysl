@@ -8,10 +8,8 @@ import sh.sysl.ui.*
 import sh.sysl.sdl3.{EVENT_USER, EVENT_WINDOW_EXPOSED, Event, EventKind, HINT_VIDEO_DRIVER, INIT_VIDEO, MouseButton,
                      init, mouse_button_event, mouse_motion_event, poll_event, push_event, quit, register_events,
                      set_hint, ticks_ns, user_event, user_event_of}
-import sysl.fs.{make_temp_dir, remove_dir_all}
 import sysl.net.{unix, unix_connect}
-import sysl.path.join
-import sysl.process.pipe
+import sysl.process.{pid, pipe}
 import sysl.sync.Atomic
 import sysl.text.{Search, from_utf8_lossy}
 import sysl.threads.spawn
@@ -136,7 +134,14 @@ private struct Later
 
 private var later: Later = Later(Atomic(0))
 
+// **Every thread here counts from the loop's start and not from its own**, since opening a window takes as
+// long as the machine likes.
+private wait_for_the_loop()
+    while !looping()
+        sleep(millis(1))
+
 private stop_later(l: *Later) -> unit
+    wait_for_the_loop()
     sleep(millis(i64(l.ms.load())))
     stop()
 
@@ -194,7 +199,7 @@ end a_timed_rest_calls_the_hook_on_time
 private a_view_that_asks_for_frames_gets_them()
     val v = counted(40)
 
-    stop_after(1500)
+    stop_after(3000)
     open_with(v, dt -> rest())
     assert(v.painted >= 40 && v.painted < 60, s"${v.painted}")
 end a_view_that_asks_for_frames_gets_them
@@ -261,6 +266,7 @@ private const MOVE: int = 2
 private const SECONDARY: int = 3
 
 private send(s: *Sender) -> unit
+    wait_for_the_loop()
     sleep(millis(400))
     s.sent_at.store(long(ticks_ns()))
 
@@ -325,12 +331,12 @@ private a_tooltip_due_in_the_sleep_is_drawn_on_time()
     val v = column([button("Save", () -> ()).frame(60, 24).tooltip("Keep it"), Watching(s, 0)])
 
     set_hint(HINT_VIDEO_DRIVER, "dummy")
-    send_then_stop(MOVE, 1200)
+    send_then_stop(MOVE, 2500)
     run(app("rest", () -> v, () -> 0u32, width = 200, height = 120)).unwrap()
 
     val after = last_frame_after(s)
 
-    assert(after >= 0.49 && after < 1.0, s"the last frame came $after seconds after the pointer")
+    assert(after >= 0.49 && after < 2.0, s"the last frame came $after seconds after the pointer")
 end a_tooltip_due_in_the_sleep_is_drawn_on_time
 
 // A view may act on a button held still, whichever button it is.
@@ -338,12 +344,12 @@ end a_tooltip_due_in_the_sleep_is_drawn_on_time
 private a_held_secondary_button_keeps_the_window_drawing()
     val s = seen()
 
-    send_then_stop(SECONDARY, 500)
+    send_then_stop(SECONDARY, 1200)
     open_with(Watching(s, 0), dt -> rest())
 
     val after = last_frame_after(s)
 
-    assert(after > 0.4, s"the last frame came $after seconds after the press")
+    assert(after > 0.8, s"the last frame came $after seconds after the press")
 end a_held_secondary_button_keeps_the_window_drawing
 
 // The write is made after `rest()`, and is the last thing that happens: the tree is built from it, and
@@ -402,6 +408,21 @@ private a_type_the_program_reserves_between_runs_is_its_own()
 
     assert_eq(t.count, 2)
 end a_type_the_program_reserves_between_runs_is_its_own
+
+// A wake before there is a loop has no event to go with it, and must not leave the ones that follow
+// thinking one is on its way: the `stop` here is the wake that would be lost.
+@test
+private a_wake_before_the_run_does_not_hide_the_next()
+    val began = ticks_ns()
+
+    wake()
+    stop_after(400)
+    open_with(counted(), dt -> rest_for(12.0))
+
+    val took = real(ticks_ns() - began) / 1.0e9
+
+    assert(took < 10.0, s"$took seconds")
+end a_wake_before_the_run_does_not_hide_the_next
 
 // A wake sent as a run ends is not left for whoever reads SDL's queue next.
 @test
@@ -525,14 +546,20 @@ private struct Line
 
 private var line: Line = Line(Atomic(-1), Atomic(0))
 
-// Four bytes, a tenth of a second apart.
+// Four bytes, each a tenth of a second after the last was read.
 private feed(l: *Line) -> unit
     var b: u8 = 65
 
+    wait_for_the_loop()
+
     for i in 0..<4
+        while l.sent.load() != 0
+            sleep(millis(1))
+
         sleep(millis(100))
         l.sent.store(long(ticks_ns()))
         c_write(i32(l.fd.load()), &b, 1)
+end feed
 
 @test
 private a_watched_descriptor_wakes_the_loop_each_time()
@@ -655,9 +682,9 @@ private a_number_closed_and_opened_again_is_watched_again()
 
     val began = ticks_ns()
 
-    // The bytes are all sent within half a second, so a call at three is one nothing else brought.
+    // The bytes are all sent within half a second, so a call at ten is one nothing else brought.
     open_with(v, dt ->
-        rest_for(3.0)
+        rest_for(10.0)
 
         if line.sent.load() != 0
             var b: u8 = 0
@@ -671,7 +698,7 @@ private a_number_closed_and_opened_again_is_watched_again()
 
     unwatch(fd)
     assert_eq(t.count, 4)
-    assert(took < 2.5, s"$took seconds")
+    assert(took < 9.0, s"$took seconds")
 end a_number_closed_and_opened_again_is_watched_again
 
 @test
@@ -690,6 +717,7 @@ private var caller_at: Atomic[int] = Atomic(0)
 // A client of its own thread, which finds the window asleep. The socket is named by the number in
 // `caller_at`, a string being no thing to hand across.
 private call_in(n: *Atomic[int]) -> unit
+    wait_for_the_loop()
     sleep(millis(400))
 
     val s = unix_connect(unix(s"/tmp/syslui-rest-${n.load()}.sock").unwrap()).unwrap()
@@ -705,7 +733,8 @@ end call_in
 
 @test
 private a_client_of_the_socket_finds_a_resting_window()
-    val n = int(ticks_ns() % 1_000_000_000)
+    // The process's own number, so that two runs of this suite at once do not meet on one socket.
+    val n = int(pid())
     val taps = signal(0)
     val v = column([button("Save", () -> taps.set(taps.read() + 1)).named("save")])
 

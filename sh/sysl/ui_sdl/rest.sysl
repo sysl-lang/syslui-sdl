@@ -63,6 +63,9 @@ private[ui_sdl] redraw_owed() -> bool = redraw_asked
 private var wake_owed: Atomic[u32] = Atomic(0)
 private var wake_kind: Atomic[u32] = Atomic(0)
 
+// Whether a loop is going round, or about to, asked from any thread.
+private[ui_sdl] looping() -> bool = wake_kind.load() != 0
+
 // Wake the loop, from any thread: `on_frame` runs, and a frame is drawn. A thread that has put something
 // where `on_frame` will look calls this after putting it there.
 //
