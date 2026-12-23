@@ -1,0 +1,135 @@
+module sh.sysl.ui_sdl
+@tests
+
+import sh.sysl.plutovg
+import sh.sysl.ui.{Rect, font_style, text}
+import sysl.fs.{remove_dir_all, temp_dir, write_text}
+
+// A new directory holding empty files of these names, which is all `font_family` looks at. The test
+// that asked for it takes it away again.
+private family(test: string, names: []const string) -> string
+    val dir = temp_dir(s"syslui-sdl-${test}").unwrap()
+
+    for n in names do assert(write_text(s"${dir}/${n}", "").is_ok(), n)
+
+    dir
+end family
+
+private at(dir: string, name: string) -> Option[FontFile] = Some(font_file(s"${dir}/${name}"))
+
+@test
+private a_family_named_with_dashes()
+    val dir = family("dashes", ["A-Regular.ttf", "A-Bold.ttf", "A-Italic.ttf", "A-BoldItalic.ttf", "B-Bold.ttf"])
+
+    assert(font_family(s"${dir}/A-Regular.ttf") ==
+           font_files(at(dir, "A-Bold.ttf"), at(dir, "A-Italic.ttf"), at(dir, "A-BoldItalic.ttf")))
+    remove_dir_all(dir).unwrap()
+
+@test
+private a_family_named_with_spaces()
+    val dir = family("spaces", ["A.ttf", "A Bold.ttf", "A Italic.ttf", "A Bold Italic.ttf", "A Narrow Bold.ttf"])
+
+    assert(font_family(s"${dir}/A.ttf") ==
+           font_files(at(dir, "A Bold.ttf"), at(dir, "A Italic.ttf"), at(dir, "A Bold Italic.ttf")))
+    remove_dir_all(dir).unwrap()
+
+@test
+private an_oblique_is_an_italic()
+    val dir = family("oblique", ["A.ttf", "A-Bold.ttf", "A-Oblique.ttf", "A-BoldOblique.ttf"])
+
+    assert(font_family(s"${dir}/A.ttf") ==
+           font_files(at(dir, "A-Bold.ttf"), at(dir, "A-Oblique.ttf"), at(dir, "A-BoldOblique.ttf")))
+    remove_dir_all(dir).unwrap()
+
+// Only what is there, in the family's own format, and nothing from another family that starts the same.
+@test
+private a_family_with_faces_missing()
+    val dir = family("missing", ["A.ttf", "A-Italic.ttf", "A-Bold.otf", "AB-Bold.ttf", "Regular.ttf"])
+
+    assert(font_family(s"${dir}/A.ttf") == font_files(italic = at(dir, "A-Italic.ttf")))
+    assert(font_family(s"${dir}/Regular.ttf") == font_files(), "a name that is all style has no family")
+    assert(font_family("") == font_files(), "nor has no name")
+    assert(font_family(s"${dir}/None.ttf") == font_files())
+    remove_dir_all(dir).unwrap()
+end a_family_with_faces_missing
+
+@test
+private a_collection_holds_its_own_faces()
+    val dir = family("collection", ["Menlo.ttc", "Other.ttc"])
+    val f = s"${dir}/Menlo.ttc"
+
+    assert(font_family(f) == font_files(Some(font_file(f, 1)), Some(font_file(f, 2)), Some(font_file(f, 3))))
+    assert(font_family(s"${dir}/Other.ttc") == font_files(), "whose order nobody has promised")
+    remove_dir_all(dir).unwrap()
+    assert(font_family(f) == font_files(), "and only when it is there")
+end a_collection_holds_its_own_faces
+
+// ## Opening them
+
+private const NOT_A_FONT: string = "/dev/null"
+
+private message(r: Result[Faces, string]) -> string =
+    r match
+        Ok(_) -> "opened"
+        Err(e) -> e
+
+@test
+private a_named_face_that_will_not_open_is_an_error()
+    val bad = Some(font_file(NOT_A_FONT))
+    val good = system_font()
+    val want = s"the font at ${NOT_A_FONT} did not open"
+
+    assert_eq(message(open_faces(good, Some(font_files(bold = bad)))), want)
+    assert_eq(message(open_faces(good, Some(font_files(italic = bad)))), want)
+    assert_eq(message(open_faces(good, Some(font_files(bold_italic = bad)))), want)
+    assert_eq(message(open_faces(NOT_A_FONT, None)), want)
+    assert_eq(message(open_faces(good, Some(font_files()))), "opened")
+end a_named_face_that_will_not_open_is_an_error
+
+@test
+private an_application_takes_the_faces_beside_its_font_unless_it_names_them()
+    val plain = app("a", () -> text("a"), () -> 0)
+    val none = app("a", () -> text("a"), () -> 0, styles = Some(font_files()))
+
+    assert(plain.styles == None, "found beside the font")
+    assert(none.styles == Some(font_files()), "and made, for one that says there are none")
+end an_application_takes_the_faces_beside_its_font_unless_it_names_them
+
+// The faces reach the canvas in the right places: each style is drawn exactly as PlutoVG draws the
+// file found for it.
+@test
+private the_system_family_draws_each_style_with_its_own_face()
+    val path = system_font()
+    val files = font_family(path)
+    val faces = open_faces(path, None).unwrap()
+    val ascent = int(faces.regular.metrics(20.0).ascent)
+
+    for (style, file) in [(font_style(bold = true), files.bold), (font_style(italic = true), files.italic),
+                          (font_style(bold = true, italic = true), files.bold_italic)]
+        file match
+            None -> ()
+            Some(f) ->
+                val got = plutovg.surface(120, 40).unwrap()
+                var c = faces.canvas(plutovg.canvas(got).unwrap(), 20.0)
+
+                c.ink(0xFFFFFF)
+                c.push_font_style(style)
+                c.text(Rect(4, 4, 110, 32), "Styled")
+
+                val want = plutovg.surface(120, 40).unwrap()
+                val vg = plutovg.canvas(want).unwrap()
+
+                vg.rgb(1.0, 1.0, 1.0)
+                vg.set_font(plutovg.font(f.path, f.index).unwrap(), 20.0)
+                vg.fill_text("Styled", 4.0, f32(4 + ascent))
+
+                val a = got.data()
+                val b = want.data()
+                var ink = 0
+
+                for i in 0..<a.len
+                    assert_eq(a[i], b[i], s"${f.path} ${f.index}, byte ${i}")
+                    ink += int(a[i])
+
+                assert(ink > 0, "something was drawn")
+end the_system_family_draws_each_style_with_its_own_face
