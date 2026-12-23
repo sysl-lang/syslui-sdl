@@ -1,6 +1,9 @@
 module sh.sysl.ui_sdl
 
 import sysl.fs.is_file
+import sysl.path.{file_name, stem}
+import sh.sysl.plutovg
+import sh.sysl.ui.{PlutoCanvas, pluto_canvas}
 
 // A font file the machine already has.
 //
@@ -32,3 +35,101 @@ system_font() -> string
 
     ""
 end system_font
+
+// One face: a file, and which of its faces where it is a collection (`.ttc`).
+struct FontFile derives Eq
+    path: string
+    index: int
+end FontFile
+
+font_file(path: string, index: int = 0) -> FontFile = FontFile(path, index)
+
+// The faces `.bold()` and `.italic()` are drawn with. **One that is `None` is made from those that are
+// there**, thickened or leaned, so an application that has none still shows both.
+struct FontFiles derives Eq
+    bold: Option[FontFile]
+    italic: Option[FontFile]
+    bold_italic: Option[FontFile]
+end FontFiles
+
+font_files(bold: Option[FontFile] = None, italic: Option[FontFile] = None,
+           bold_italic: Option[FontFile] = None) -> FontFiles = FontFiles(bold, italic, bold_italic)
+
+// The other faces of the family `path` is the regular one of, as far as their files say.
+//
+// **By name, in the directory `path` is in**, because a family's files are named by a convention
+// everybody keeps: `Roboto-Regular.ttf` beside `Roboto-Bold.ttf`, `Arial.ttf` beside `Arial Bold.ttf`,
+// `DejaVuSans.ttf` beside `DejaVuSans-BoldOblique.ttf`. The two collections macOS has always had hold
+// all four faces in one file, and in this order.
+font_family(path: string) -> FontFiles
+    val name = file_name(path).unwrap_or("")
+
+    if name == "Menlo.ttc" || name == "Helvetica.ttc"
+        return if is_file(path) then font_files(Some(font_file(path, 1)), Some(font_file(path, 2)),
+                                                Some(font_file(path, 3)))
+               else font_files()
+
+    font_files(sibling(path, ["Bold"]), sibling(path, ["Italic", "Oblique"]),
+               sibling(path, ["BoldItalic", "Bold Italic", "BoldOblique", "Bold Oblique"]))
+end font_family
+
+// The file beside `path` whose name says one of `styles` where `path`'s says `Regular` or nothing.
+private sibling(path: string, styles: []const string) -> Option[FontFile]
+    val name = file_name(path)?
+    val whole = stem(path)?
+    val dir = path[0..<path.len - name.len]
+    val tail = name[whole.len..<name.len]
+    var family = whole
+
+    for regular in ["-Regular", " Regular", "Regular"]
+        if family == whole && whole.ends_with(regular) then family = whole[0..<whole.len - regular.len]
+
+    if family == "" then return None
+
+    for style in styles
+        for gap in ["-", " ", ""]
+            val file = s"${dir}${family}${gap}${style}${tail}"
+
+            if is_file(file) then return Some(font_file(file))
+
+    None
+end sibling
+
+// The faces an application's text is drawn with, opened.
+private[ui_sdl] struct Faces
+    regular: &plutovg.Font
+    bold: Option[&plutovg.Font]
+    italic: Option[&plutovg.Font]
+    bold_italic: Option[&plutovg.Font]
+
+    // A canvas over `vg` that draws with them.
+    private[ui_sdl] canvas(self, vg: &plutovg.Canvas, size: f32) -> PlutoCanvas =
+        pluto_canvas(vg, self.regular, size, self.bold, self.italic, self.bold_italic)
+end Faces
+
+// **A file the application named must open, and one found beside its font need not**: the first is a
+// mistake to be told about, and the second is a face nobody asked for by name.
+private[ui_sdl] open_faces(path: string, styles: Option[FontFiles]) -> Result[Faces, string]
+    val regular = plutovg.font(path) match
+        Some(f) -> f
+        None -> return Err(s"the font at ${path} did not open")
+
+    styles match
+        Some(f) -> Ok(Faces(regular, named_face(f.bold)?, named_face(f.italic)?, named_face(f.bold_italic)?))
+        None ->
+            val f = font_family(path)
+
+            Ok(Faces(regular, found_face(f.bold), found_face(f.italic), found_face(f.bold_italic)))
+end open_faces
+
+private named_face(f: Option[FontFile]) -> Result[Option[&plutovg.Font], string] =
+    f match
+        None -> Ok(None)
+        Some(file) -> plutovg.font(file.path, file.index) match
+            Some(face) -> Ok(Some(face))
+            None -> Err(s"the font at ${file.path} did not open")
+
+private found_face(f: Option[FontFile]) -> Option[&plutovg.Font] =
+    f match
+        None -> None
+        Some(file) -> plutovg.font(file.path, file.index)

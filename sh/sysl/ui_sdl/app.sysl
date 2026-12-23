@@ -123,6 +123,11 @@ struct App
     // Whether the window is created hidden, for a run driven over `control` that should not appear on
     // screen. It still paints every frame, and `/shot` reads it back as it would a visible one.
     hidden: bool
+
+    // The faces for bold and italic text. `None` takes the ones named for them beside `font`, as
+    // `font_family` finds them; `Some` takes exactly these, and `run` answers an error if one will
+    // not open.
+    styles: Option[FontFiles]
 end App
 
 // An application, with the parts most of them do not need already answered.
@@ -130,9 +135,10 @@ app(title: string, tree: &Fn() -> &View, ground: &Fn() -> u32, width: int = 900,
     height: int = 660, on_event: &Fn(Event) -> bool = e -> false, font: string = "",
     size: f32 = 15.0, on_frame: &Fn(real) -> unit = dt -> (), on_pause: &Fn() -> unit = () -> (),
     on_resume: &Fn() -> unit = () -> (), gpu: u32 = 0, control: string = "",
-    routes: &Fn(Request) -> Routed = req -> Pass, hidden: bool = false) -> &App =
+    routes: &Fn(Request) -> Routed = req -> Pass, hidden: bool = false,
+    styles: Option[FontFiles] = None) -> &App =
     App(title, width, height, tree, ground, on_event, on_frame, on_pause, on_resume, font, size, gpu,
-        control, routes, hidden)
+        control, routes, hidden, styles)
 
 // ## What an Android application has to reach
 //
@@ -408,6 +414,8 @@ run(a: &App) -> Result[unit, string]
 
     if path == "" then return Err("no font this driver knows about is on this machine")
 
+    // Before the window, so that a font that will not open is an answer and not a window that flashes up.
+    val faces = open_faces(path, a.styles)?
     val window = create_window(a.title, i32(a.width), i32(a.height), create_flags(a.hidden)).expect("a window")
 
     // **An application with viewports has its renderer on a GPU device**, and one without never makes a
@@ -421,7 +429,6 @@ run(a: &App) -> Result[unit, string]
     val renderer = device match
         Some(d) -> create_gpu_renderer(window, d).expect("a renderer on the GPU device")
         None -> window.create_renderer().expect("a renderer")
-    val face = plutovg.font(path).expect(s"the font at ${path} opened")
 
     renderer.set_vsync(true)
     stopped = false
@@ -436,7 +443,7 @@ run(a: &App) -> Result[unit, string]
     var vg = plutovg.canvas(surf).expect("a drawing canvas")
     var tex = renderer.create_texture(PixelFormat.Argb8888, TextureAccess.Streaming, i32(1),
                                       i32(1)).expect("a streaming texture")
-    var c = pluto_canvas(vg, face, a.size)
+    var c = faces.canvas(vg, a.size)
 
     // Before the first tree, so a window opened on a dark desktop is dark from its first frame.
     hear(appearance_of(system_theme()))
@@ -485,7 +492,7 @@ run(a: &App) -> Result[unit, string]
             // the primary's.
             val held = c.chord
 
-            c = pluto_canvas(vg, face, a.size)
+            c = faces.canvas(vg, a.size)
             c.chord = held
             have_w = int(pw)
             have_h = int(ph)

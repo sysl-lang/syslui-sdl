@@ -101,6 +101,19 @@ texture are the same call. Three things are left, and all three are handled here
 - **The font.** PlutoVG rasterizes glyphs itself and wants a file; there is no fontconfig on a phone
   and no API anywhere that answers "a sans-serif face, please". `system_font()` tries the paths the
   common platforms use, and an application that cares passes its own.
+- **The bold and the italic.** `run` looks for them beside the font, by the names families use:
+  `X-Bold.ttf`, `X Italic.ttf`, `X-BoldOblique.ttf` beside `X.ttf` or `X-Regular.ttf`, and inside
+  `Menlo.ttc` and `Helvetica.ttc`. An application whose files are named otherwise says which they are,
+  and a style with no file is made from the regular face:
+
+  ```
+  app(…, font = "fonts/Text.ttf",
+      styles = Some(font_files(bold = Some(font_file("fonts/Heavy.ttf")),
+                               italic = Some(font_file("fonts/All.ttc", 2)))))
+  ```
+
+  `font_family(path)` is the search, for a program that wants to change part of what it finds. A file
+  named in `styles` that will not open is an `Err` from `run`, as `font` itself is.
 
 ## Scrolling: a finger, the wheel and a trackpad (since 0.2.2)
 
