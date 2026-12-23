@@ -1,0 +1,215 @@
+module sh.sysl.ui_sdl
+@tests
+
+import sh.sysl.ui.{Key, PointerReader, Press, Rect, code_editor, document, press, recorder, render, signal,
+                   text_field, typed}
+import sh.sysl.sdl3.{Event, HINT_MAC_OPTION_AS_ALT, KMOD_ALT, KMOD_CTRL, KMOD_GUI, KMOD_LALT, KMOD_MODE, KMOD_RALT,
+                     KMOD_RCTRL, KMOD_SHIFT, SCANCODE_A, SCANCODE_LEFT, SCANCODE_RETURN, WINDOW_HIDDEN,
+                     WINDOW_INPUT_FOCUS, WINDOW_RESIZABLE, get_hint, key_event, reset_hint, set_hint,
+                     text_input_event}
+import sysl.text.cstring
+
+// The keys a terminal needs and a field must not mind: Control on a Mac, Alt as Meta, and the text SDL
+// may send after either.
+
+private val PANE: Rect = Rect(0, 0, 300, 200)
+
+private down(ch: char, mods: u16) -> Event = key_event(1, 0, SCANCODE_A, u32(ch), mods, true)
+private up(ch: char, mods: u16) -> Event = key_event(1, 0, SCANCODE_A, u32(ch), mods, false)
+
+// ## Control with a character
+
+// **The same press on every platform**: it is what a terminal sends as the byte 3.
+@test
+private control_with_a_letter_is_a_press_everywhere()
+    val c = Some(press(Key.Typed("c"), ctrl = true))
+
+    assert(key_press(SCANCODE_A, u32('c'), KMOD_CTRL) == c)
+    assert(key_press(SCANCODE_A, u32('c'), KMOD_RCTRL) == c, "the right one too")
+    assert(key_press(SCANCODE_A, u32('C'), KMOD_CTRL | KMOD_SHIFT) ==
+           Some(press(Key.Typed("c"), ctrl = true, shift = true)), "shift carried")
+    assert(key_press(SCANCODE_A, u32('['), KMOD_CTRL) == Some(press(Key.Typed("["), ctrl = true)), "Escape's own")
+    assert(key_press(SCANCODE_A, u32(' '), KMOD_CTRL) == Some(press(Key.Typed(" "), ctrl = true)), "and NUL")
+    assert(key_press(SCANCODE_A, 0, KMOD_CTRL).is_none(), "a key with no character is still none")
+    assert(key_press(SCANCODE_A, u32('q'), KMOD_CTRL | KMOD_ALT).is_none(), "with Alt it may be AltGr")
+end control_with_a_letter_is_a_press_everywhere
+
+#if macos
+@test
+private control_on_a_mac_is_no_shortcut()
+    assert(!key_press(SCANCODE_A, u32('a'), KMOD_CTRL).unwrap().command)
+    assert(!shortcut_held(KMOD_CTRL), "what a shortcut is has not changed")
+    assert(key_press(SCANCODE_A, u32('a'), KMOD_CTRL | KMOD_GUI).unwrap().command, "Command with it still is one")
+end control_on_a_mac_is_no_shortcut
+
+// **A field and the editor do with it what they did when it never arrived**: nothing.
+@test
+private control_with_a_letter_does_nothing_to_text_on_a_mac()
+    val s = signal("hello")
+    val d = document("hello")
+    val e = code_editor(d, 2)
+
+    for ch in ['a', 'c', 'e', 'k', 'v', 'x', 'z']
+        val p = key_press(SCANCODE_A, u32(ch), KMOD_CTRL).unwrap()
+        var c = recorder()
+
+        c.take_focus(1)
+        c.key(p)
+        render(text_field(s, 1), &c, PANE)
+        c.take_focus(2)
+        c.key(p)
+        render(e, &c, PANE)
+
+    assert_eq(s.read(), "hello")
+    assert_eq(d.text(), "hello")
+    assert_eq(d.selected(), "")
+end control_with_a_letter_does_nothing_to_text_on_a_mac
+#endif
+
+// **Nothing between the driver and the view takes it**, on Linux where Ctrl is the shortcut key either:
+// a focused view of an application's own reads Ctrl+C from `keys`.
+@test
+private a_focused_view_is_handed_control_c()
+    val got = signal("")
+    var c = recorder()
+    var t = typist()
+
+    c.take_focus(7)
+    t.hear(down('c', KMOD_CTRL), false) match
+        Some(p) -> c.key(p)
+        None -> ()
+
+    render(PointerReader((k, _) ->
+        for p in k.keys()
+            if p == press(Key.Typed("c"), ctrl = true) then got.set(got.read() + "^C")), &c, PANE)
+    assert_eq(got.read(), "^C")
+end a_focused_view_is_handed_control_c
+
+// ## Alt as Meta
+
+@test
+private alt_with_a_letter_is_a_press_only_when_asked_for()
+    val b = Some(press(Key.Typed("b"), alt = true))
+
+    for mods in [KMOD_ALT, KMOD_LALT, KMOD_RALT]
+        assert(key_press_as(SCANCODE_A, u32('b'), mods, true) == b)
+        assert(key_press_as(SCANCODE_A, u32('b'), mods, false).is_none(), "it composes unless asked")
+        assert(key_press(SCANCODE_A, u32('b'), mods).is_none())
+
+    assert(key_press_as(SCANCODE_A, u32('b'), KMOD_ALT | KMOD_SHIFT, true) ==
+           Some(press(Key.Typed("b"), alt = true, shift = true)))
+    assert(key_press_as(SCANCODE_A, u32('b'), 0, true).is_none(), "asking makes no chord of a letter")
+    assert(key_press_as(SCANCODE_A, u32('b'), KMOD_SHIFT, true).is_none())
+    assert(key_press_as(SCANCODE_LEFT, 0x40000050, KMOD_ALT, true) == press_of(SCANCODE_LEFT, KMOD_ALT),
+           "a mapped key is what it was")
+end alt_with_a_letter_is_a_press_only_when_asked_for
+
+// **AltGr still writes `@` in a terminal**: it is reported as Control and Alt, or as `KMOD_MODE`. A Mac has
+// no AltGr, so there Ctrl+Option with a letter is both.
+@test
+private altgr_composes_whatever_was_asked()
+    val both = key_press_as(SCANCODE_A, u32('q'), KMOD_CTRL | KMOD_ALT, true)
+
+#if macos
+    assert(both == Some(press(Key.Typed("q"), ctrl = true, alt = true)))
+#else
+    assert(both.is_none())
+    assert(key_press_as(SCANCODE_A, u32('q'), KMOD_ALT | KMOD_MODE, true).is_none())
+#endif
+end altgr_composes_whatever_was_asked
+
+// ## The text after a key
+
+@test
+private typing_is_the_text_and_not_the_key()
+    val a = cstring("a")
+    var t = typist()
+
+    assert(t.hear(down('a', 0), false).is_none(), "the key says nothing")
+    assert(t.hear(text_input_event(1, a.ptr), false) == Some(typed("a")))
+    assert(t.hear(up('a', 0), false).is_none())
+end typing_is_the_text_and_not_the_key
+
+@test
+private a_chord_is_heard_once_when_text_follows_it()
+    val f = cstring("ƒ")
+    var t = typist()
+
+    assert(t.hear(down('f', KMOD_ALT), true) == Some(press(Key.Typed("f"), alt = true)))
+    assert(t.hear(text_input_event(1, f.ptr), true).is_none(), "its own text")
+    assert(t.hear(text_input_event(1, f.ptr), true) == Some(typed("ƒ")), "and no more than that")
+
+    assert(t.hear(down('1', KMOD_CTRL), false).is_some())
+    assert(t.hear(text_input_event(1, f.ptr), false).is_none(), "Control's as well")
+end a_chord_is_heard_once_when_text_follows_it
+
+// **Without the request Option+f is the text it composes**, as it has always been.
+@test
+private an_option_composition_is_text_by_default()
+    val f = cstring("ƒ")
+    var t = typist()
+
+    assert(t.hear(down('f', KMOD_ALT), false).is_none())
+    assert(t.hear(text_input_event(1, f.ptr), false) == Some(typed("ƒ")))
+end an_option_composition_is_text_by_default
+
+// **What a chord opened may type**: the emoji picker's choice comes after the key is up, or in a later
+// batch when nothing said the key came up.
+@test
+private text_that_only_comes_later_is_typed()
+    val face = cstring("🙂")
+    var t = typist()
+
+    assert(t.hear(down(' ', KMOD_CTRL | KMOD_GUI), false).is_some())
+    assert(t.hear(up(' ', KMOD_CTRL | KMOD_GUI), false).is_none())
+    assert(t.hear(text_input_event(1, face.ptr), false) == Some(typed("🙂")), "after the key came up")
+
+    assert(t.hear(down(' ', KMOD_CTRL | KMOD_GUI), false).is_some())
+    t.settle()
+    assert(t.hear(text_input_event(1, face.ptr), false) == Some(typed("🙂")), "in the next batch")
+end text_that_only_comes_later_is_typed
+
+@test
+private a_mapped_key_drops_no_text()
+    val a = cstring("a")
+    var t = typist()
+
+    assert(t.hear(key_event(1, 0, SCANCODE_RETURN, 0x0d, KMOD_CTRL, true), false) ==
+           Some(press(Key.Enter, ctrl = true)))
+    assert(t.hear(text_input_event(1, a.ptr), false) == Some(typed("a")))
+end a_mapped_key_drops_no_text
+
+// ## SDL's hint for Option
+
+@test
+private option_is_alt_only_while_asked_and_the_programs_own_setting_comes_back()
+    reset_hint(HINT_MAC_OPTION_AS_ALT)
+
+    val unset = get_hint(HINT_MAC_OPTION_AS_ALT)
+    var o = option_key()
+
+    o.follow(false)
+    assert(get_hint(HINT_MAC_OPTION_AS_ALT) == unset, "a program that never asks never sets it")
+
+    o.follow(true)
+    o.follow(true)
+    assert(get_hint(HINT_MAC_OPTION_AS_ALT) == Some("both"))
+    o.follow(false)
+    assert(get_hint(HINT_MAC_OPTION_AS_ALT) == unset)
+
+    set_hint(HINT_MAC_OPTION_AS_ALT, "only_left")
+    o.follow(true)
+    assert(get_hint(HINT_MAC_OPTION_AS_ALT) == Some("both"))
+    o.follow(false)
+    assert(get_hint(HINT_MAC_OPTION_AS_ALT) == Some("only_left"))
+    reset_hint(HINT_MAC_OPTION_AS_ALT)
+end option_is_alt_only_while_asked_and_the_programs_own_setting_comes_back
+
+// ## The window's own keyboard
+
+@test
+private a_window_has_the_keyboard_when_sdl_says_so()
+    assert(has_keyboard(WINDOW_INPUT_FOCUS | WINDOW_RESIZABLE))
+    assert(!has_keyboard(WINDOW_RESIZABLE))
+    assert(!has_keyboard(WINDOW_HIDDEN))
+end a_window_has_the_keyboard_when_sdl_says_so

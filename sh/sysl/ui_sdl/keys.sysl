@@ -1,7 +1,8 @@
 module sh.sysl.ui_sdl
 
-import sh.sysl.ui.{Key, Press}
-import sh.sysl.sdl3.{KMOD_ALT, KMOD_CTRL, KMOD_GUI, SCANCODE_BACKSPACE, SCANCODE_DELETE,
+import sh.sysl.ui.{Key, Press, typed}
+import sh.sysl.sdl3.{Event, EventKind, HINT_MAC_OPTION_AS_ALT, get_hint, reset_hint, set_hint,
+                     KMOD_ALT, KMOD_CTRL, KMOD_GUI, KMOD_MODE, SCANCODE_BACKSPACE, SCANCODE_DELETE,
                      SCANCODE_LEFT, SCANCODE_RIGHT, SCANCODE_UP, SCANCODE_DOWN, SCANCODE_HOME,
                      SCANCODE_END, SCANCODE_RETURN, SCANCODE_TAB, SCANCODE_ESCAPE, SCANCODE_INSERT,
                      SCANCODE_PAGEUP, SCANCODE_PAGEDOWN, SCANCODE_F1, SCANCODE_F12}
@@ -18,9 +19,9 @@ import sh.sysl.sdl3.{KMOD_ALT, KMOD_CTRL, KMOD_GUI, SCANCODE_BACKSPACE, SCANCODE
 // application, which is why they are mapped at all -- a field's `on_escape` and a grid's PageDown are
 // what they are for. Until 0.2.21 Escape was left unmapped, so no view in an SDL window ever heard one.
 //
-// **A chord is the exception**: Cmd (a Mac) or Ctrl (elsewhere) with a letter, digit or punctuation key
-// produces no text event at all, so `key_press` delivers it as a `Press` of `Key.Typed` with the
-// modifiers, named by the layout's keycode.
+// **A chord is the exception**: Ctrl, or Cmd on a Mac, with a letter, digit or punctuation key is not
+// typing, so `key_press` delivers it as a `Press` of `Key.Typed` with the modifiers, named by the
+// layout's keycode. Alt with one is a chord only for a view that asked with `Canvas.meta_keys`.
 //
 // **Everything else answers `None` and stays the application's**, through `on_event`.
 
@@ -86,17 +87,103 @@ chord_char(code: u32) -> Option[string]
     Some(f"${char(lower)}")
 end chord_char
 
-// A key-down as a view should hear it: a mapped key as `press_of` answers, and otherwise a letter, digit
-// or punctuation key held with the shortcut key as a `Press` of `Key.Typed` with the modifiers.
-//
-// **Plain typing stays text input only.** A chord produces no text event, so this is the one way
-// Cmd/Ctrl+letter reaches a view; a key without the shortcut key answers `None`, so nothing is
-// delivered twice, and Option or AltGr compositions still arrive through text input.
-key_press(sc: i32, code: u32, mods: u16) -> Option[Press]
+// Whether what is held makes a character key a chord: the shortcut key, or Control on a Mac too, where it
+// is no shortcut and a terminal still has to send Ctrl+C. **Alt counts only where the focused view asked
+// for it as Meta**, since otherwise it is how a character is composed; and what Windows and Linux report
+// for AltGr, Control and Alt together or `KMOD_MODE`, composes one whatever was asked.
+private is_chord(mods: u16, meta: bool) -> bool
+    val ctrl = (mods & KMOD_CTRL) != 0
+    val alt = (mods & KMOD_ALT) != 0
+
+#if macos
+    shortcut_held(mods) || ctrl && !alt || meta && alt
+#else
+    shortcut_held(mods) || meta && alt && !ctrl && (mods & KMOD_MODE) == 0
+#endif
+end is_chord
+
+// `key_press`, for a view that has asked for Alt as Meta when `meta` says so.
+private[ui_sdl] key_press_as(sc: i32, code: u32, mods: u16, meta: bool) -> Option[Press]
     press_of(sc, mods) match
         Some(p) -> Some(p)
         None ->
-            if !shortcut_held(mods) then return None
+            if !is_chord(mods, meta) then return None
             val m = modifiers_of(mods)
             chord_char(code).map(t -> Press(Key.Typed(t), m.shift, m.ctrl, m.alt, m.cmd))
-end key_press
+end key_press_as
+
+// A key-down as a view should hear it: a mapped key as `press_of` answers, and otherwise a letter, digit
+// or punctuation key held with Command (a Mac) or Control as a `Press` of `Key.Typed` with the modifiers.
+//
+// **Plain typing stays text input only**: a key with neither held answers `None`, so nothing is
+// delivered twice, and Option or AltGr compositions still arrive through text input. **Control on a Mac
+// is delivered though it is no shortcut there**; `Press.command` is false for it, and a view that
+// inserts text asks `Press.is_text`.
+key_press(sc: i32, code: u32, mods: u16) -> Option[Press] = key_press_as(sc, code, mods, false)
+
+// What a view hears of the keyboard's events, in the order they arrive.
+//
+// **One keystroke can be two events, and a chord must be heard once.** SDL sends the key and then, if the
+// platform made text of it, the text straight after: on a Mac Option+f is the key and `f`, or `ƒ`. When
+// the key was already delivered as a chord, its text is not typed as well. **Only the very next event is
+// dropped**, because a chord can also open something that types later, as Cmd+Ctrl+Space opens the emoji
+// picker, and by then the key has come up or the batch has ended.
+private[ui_sdl] struct Typist
+    // Whether the event before this one was a key delivered as a chord.
+    named: bool
+
+    // What `e` says to a view, if anything; `meta` is whether the focused one asked for Alt as Meta.
+    hear(*self, e: Event, meta: bool) -> Option[Press]
+        val echo = self.named
+
+        self.named = false
+
+        val kind = e.kind()
+
+        if kind == EventKind.TextInput then return if echo then None else Some(typed(e.text()))
+        if kind != EventKind.KeyDown then return None
+
+        val p = key_press_as(e.key_scancode(), e.key_code(), e.key_mod(), meta)
+
+        // Only a chord is `Typed` here: a mapped key keeps its name and text comes as text.
+        self.named = p match
+            Some(q) -> q.key match
+                Key.Typed(_) -> true
+                _ -> false
+            None -> false
+
+        p
+    end hear
+
+    // The batch is over, so no text still to come belongs to the last key.
+    settle(*self) = self.named = false
+end Typist
+
+private[ui_sdl] typist() -> Typist = Typist(false)
+
+// Whether SDL has been told to leave Option alone, and what the program had said about it before.
+//
+// **On a Mac this is what stops a dead key**: Option+e starts an accent inside the input method, before
+// any event a driver could refuse, and only SDL's hint keeps the key away from it. It is set while the
+// focused view wants Meta and put back when it does not, so every other view composes as before. The
+// hint is a Mac's; elsewhere setting it does nothing.
+private[ui_sdl] struct OptionKey
+    alt: bool
+    before: Option[string]
+
+    follow(*self, meta: bool)
+        if meta == self.alt then return
+
+        self.alt = meta
+
+        if meta
+            self.before = get_hint(HINT_MAC_OPTION_AS_ALT)
+            set_hint(HINT_MAC_OPTION_AS_ALT, "both")
+        else
+            self.before match
+                Some(v) -> set_hint(HINT_MAC_OPTION_AS_ALT, v)
+                None -> reset_hint(HINT_MAC_OPTION_AS_ALT)
+    end follow
+end OptionKey
+
+private[ui_sdl] option_key() -> OptionKey = OptionKey(false, None)

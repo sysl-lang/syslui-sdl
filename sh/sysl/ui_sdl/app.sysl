@@ -5,7 +5,7 @@ import sh.sysl.plutovg
 import sh.sysl.sdl3.{BlendMode, PixelFormat, Renderer, ScaleMode, Surface, GpuDevice, TextureAccess, Event, EventKind,
                      SystemTheme, init, create_window, create_gpu_renderer, gpu_device, poll_event, ticks_ns,
                      mod_state, error, set_hint, system_theme, INIT_VIDEO, WINDOW_HIDDEN,
-                     WINDOW_HIGH_PIXEL_DENSITY, WINDOW_RESIZABLE, Window}
+                     WINDOW_HIGH_PIXEL_DENSITY, WINDOW_INPUT_FOCUS, WINDOW_RESIZABLE, Window}
 import sh.sysl.sdl3.control.{Control, Pass, Request, Routed, listen}
 import sysl.slices.as_ptr
 
@@ -467,6 +467,8 @@ run(a: &App) -> Result[unit, string]
     var away = false
     var last = ticks_ns()
     var pointing = shapes()
+    var typing_in = typist()
+    var option = option_key()
 
     while !stopped
         val (pw, ph) = window.size_in_pixels()
@@ -515,20 +517,18 @@ run(a: &App) -> Result[unit, string]
 
                     away = lifecycle(kind, away, a.on_pause, a.on_resume)
 
+                    // **Typed text arrives already composed**, which is why a field takes a run of
+                    // text rather than a character. Every event goes by, because which one follows a
+                    // chord is part of what is being heard.
+                    typing_in.hear(e, c.board.metas()) match
+                        Some(p) -> c.key(p)
+                        None -> ()
+
                     if kind == EventKind.Quit then stopped = true
 
                     // **The setting is asked again rather than read from the event**, which carries
                     // none; the rebuild it may request is this frame's.
                     elif follow_theme(kind, system_theme) then ()
-
-                    // **Typed text arrives already composed**, which is why a field takes a run of
-                    // text rather than a character.
-                    elif kind == EventKind.TextInput
-                        c.key(typed(e.text()))
-                    elif kind == EventKind.KeyDown
-                        key_press(e.key_scancode(), e.key_code(), e.key_mod()) match
-                            Some(p) -> c.key(p)
-                            None -> ()
 
                     // **A tap is a mouse button**, because SDL synthesises mouse events from touch
                     // unless it is told otherwise — which is why nothing here handles a finger.
@@ -550,6 +550,8 @@ run(a: &App) -> Result[unit, string]
 
                         c.spin(dx, dy)
                 None -> break
+
+        typing_in.settle()
 
         // **Nothing is drawn while the application is away**, and the application's own frame work
         // stops with it. On Android this costs nothing to say: under SDL's default
@@ -587,6 +589,10 @@ run(a: &App) -> Result[unit, string]
 
         c.point(mx, my, down)
         c.chord.keys = modifiers_of(mod_state())
+
+        // **Asked of the window rather than kept from its events**, so an application whose `on_event`
+        // takes one, a window opened behind another and a canvas made anew by a resize all agree.
+        c.board.active = has_keyboard(window.flags())
         c.tick(dt)
         c.taps.reset()
 
@@ -618,6 +624,7 @@ run(a: &App) -> Result[unit, string]
         // **After `render` too**, which is where a tap focuses a field or blurs it, so the next batch
         // of events is asked about the focus the user is looking at.
         keyboard_taken = c.focus() != NOBODY
+        option.follow(c.board.metas())
 
         // **After `render`, which settled the frame's answer**: the shape the views asked for under
         // where the pointer was this frame, or the arrow.
@@ -651,6 +658,7 @@ run(a: &App) -> Result[unit, string]
 
     live = None
     keyboard_taken = false
+    option.follow(false)
 
     control match
         Some(ctl) -> ctl.close()
@@ -658,6 +666,10 @@ run(a: &App) -> Result[unit, string]
 
     Ok(())
 end run
+
+// Whether a window with these flags is the one the person is typing at, which is what
+// `Canvas.window_focused` answers.
+private[ui_sdl] has_keyboard(flags: u64) -> bool = (flags & WINDOW_INPUT_FOCUS) != 0
 
 // The flag an application's `hidden` adds to its window: SDL's hidden window, or nothing.
 private[ui_sdl] shown_flags(hidden: bool) -> u64 = if hidden then WINDOW_HIDDEN else 0

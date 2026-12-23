@@ -68,10 +68,10 @@ end a_letter_is_not_mapped
 // ## Chords: the shortcut key with a character key
 //
 // **A chord produces no text event**, so the driver names it from the keycode. The shortcut key is
-// Command on a Mac and Control elsewhere; `SHORTCUT` is that mask, and `OTHER` the one that is not.
+// Command on a Mac and Control elsewhere; `SHORTCUT` is that mask. Off a Mac `OTHER` is the one that is
+// not; on one, Control is a chord as well, which `keys_tests.sysl` is about.
 #if macos
 private const SHORTCUT: u16 = KMOD_GUI
-private const OTHER: u16 = KMOD_CTRL
 private const CMD_FLAG: bool = true
 #else
 private const SHORTCUT: u16 = KMOD_CTRL
@@ -104,7 +104,9 @@ private plain_typing_is_text_input_only()
     assert(key_press(SCANCODE_A, u32('a'), 0).is_none(), "no modifier")
     assert(key_press(SCANCODE_A, u32('A'), KMOD_SHIFT).is_none(), "shift alone is still text")
     assert(key_press(SCANCODE_A, u32('a'), KMOD_CAPS | KMOD_NUM).is_none(), "a lock is not a modifier")
-    assert(key_press(SCANCODE_A, u32('a'), OTHER).is_none(), "the other platform's modifier is not the shortcut")
+#if !macos
+    assert(key_press(SCANCODE_A, u32('a'), OTHER).is_none(), "the Windows key is the desktop's")
+#endif
 end plain_typing_is_text_input_only
 
 @test

@@ -5,7 +5,7 @@ one driver, for a desktop and for a phone.**
 
 ```
 dependencies {
-  syslui-sdl { git = "github.com/sysl-lang/syslui-sdl", version = "0.2.41" }
+  syslui-sdl { git = "github.com/sysl-lang/syslui-sdl", version = "0.2.42" }
 }
 ```
 
@@ -147,6 +147,23 @@ For syslUI 0.1.16's additions:
   `render` the driver reads the canvas's `shape()` and, only when it differs from what is showing, sets
   SDL's system cursor for it — made once per shape and kept, so crossing a column border back and forth
   creates nothing. A window whose views ask for nothing never touches the cursor at all.
+
+## Control, Option and the window's focus (since 0.2.42)
+
+For syslUI 0.2.12's additions, which a terminal needs:
+
+- **Ctrl with a letter, digit or punctuation key reaches the focused view on a Mac too**, as
+  `Key.Typed` with `ctrl` set; it used to arrive only off a Mac, where Ctrl is the shortcut key. It is
+  still no shortcut there: `Press.command` is false for it, and syslUI's fields and editor do nothing
+  with it. **Behaviour change** for a program's own view that inserts any `Key.Typed`: ask
+  `Press.is_text` first, or Ctrl+A types an `a`.
+- **Option is a Meta key while the focused view asks with `c.meta_keys(id)`**: Option+b is
+  `Typed("b")` with `alt`, dead keys included, and the driver sets SDL's `SDL_MAC_OPTION_AS_ALT` for
+  as long, putting back what the program had set. Otherwise Option composes, as before. Off a Mac it is
+  Alt, and AltGr composes whatever was asked.
+- **A chord is heard once.** Where the platform also makes text of the key, that text is dropped.
+- **`c.window_focused()` is SDL's own answer for the window**, read before each frame, so it is right
+  for a window opened behind another and whatever `on_event` does with the focus events.
 
 ## What stays with the application
 
