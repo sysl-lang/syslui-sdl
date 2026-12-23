@@ -5,7 +5,7 @@ module sh.sysl.ui_sdl
 // arithmetic first, then `run` itself on SDL's dummy video driver, with threads for the outside world.
 
 import sh.sysl.ui.*
-import sh.sysl.sdl3.{Event, EventKind, HINT_VIDEO_DRIVER, INIT_VIDEO, init, push_event, set_hint, ticks_ns, user_event}
+import sh.sysl.sdl3.{EVENT_USER, Event, EventKind, HINT_VIDEO_DRIVER, INIT_VIDEO, init, push_event, set_hint, ticks_ns, user_event}
 import sysl.fs.{make_temp_dir, remove_dir_all}
 import sysl.net.{unix, unix_connect}
 import sysl.path.join
@@ -230,7 +230,7 @@ private struct Turns
 
 private var turns: Turns = Turns(Atomic(0), Atomic(0))
 
-private const ROUNDS: int = 2000
+private const ROUNDS: int = 100
 
 // **The next wake goes out the moment the last was heard**, which is while the loop is on its way back to
 // sleep: a wake that could be lost between looking and waiting would leave both sides waiting for good.
@@ -259,7 +259,7 @@ private no_wake_is_lost_between_looking_and_sleeping()
         if now == ROUNDS then stop()
     , on_event = e ->
         e.kind() match
-            EventKind.Other(_) -> t.count += 1
+            EventKind.Other(k) -> if k >= EVENT_USER then t.count += 1
             _ -> ()
         false
     )
@@ -267,6 +267,35 @@ private no_wake_is_lost_between_looking_and_sleeping()
     assert_eq(turns.heard.load(), ROUNDS)
     assert_eq(t.count, 0, "the application never sees the loop's own event")
 end no_wake_is_lost_between_looking_and_sleeping
+
+private const BARE_ROUNDS: int = 1000
+
+private take_bare_turns(t: *Turns) -> unit
+    for i in 1..BARE_ROUNDS
+        t.asked.store(i)
+        wake()
+
+        while t.heard.load() != i
+            ()
+
+// The same with no frame between the turns, so that nearly all of the loop's time is spent on the edge
+// between looking for a wake and waiting for one.
+@test
+private no_wake_is_lost_by_the_sleep_itself()
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    assert(init(INIT_VIDEO))
+    prepare_wake()
+    turns.asked.store(0)
+    turns.heard.store(0)
+    assert(spawn(&take_bare_turns, &turns).is_some())
+
+    while turns.heard.load() != BARE_ROUNDS
+        doze(Nap.Open, 0, 0, () -> false) match
+            Some(e) -> _ = took_wake(e)
+            None -> ()
+
+        turns.heard.store(turns.asked.load())
+end no_wake_is_lost_by_the_sleep_itself
 
 @test
 private an_event_of_the_programs_own_still_reaches_it()

@@ -230,6 +230,41 @@ For syslUI 0.2.12's additions, which a terminal needs:
           on_pause = () -> mic.close(), on_resume = () -> mic.open()))
   ```
 
+## A window at rest
+
+A program with nothing to show and nothing to do costs nothing: the loop sleeps in SDL's event wait and
+the window keeps the frame it has. An application without an `on_frame` gets this as it is. **One with an
+`on_frame` is called every frame until it says otherwise**, so a simulation or a microphone never stalls;
+what it says, from inside `on_frame`, is one of these:
+
+| | |
+|---|---|
+| `rest()` | nothing to do until something happens |
+| `rest_for(seconds)` | the same, but call again within that time; the soonest of several counts |
+| neither | the next frame, at once |
+
+```
+on_frame = dt -> if playing.read() then step(dt) else rest()
+```
+
+Input and every other window event wake it, as does the toolkit's own next change: an ease under way, a
+tooltip about to appear. Three calls are for the rest:
+
+| | |
+|---|---|
+| `wake()` | from any thread: `on_frame` runs and a frame is drawn. Never lost, wherever the loop is |
+| `watch(fd)`, `unwatch(fd)` | wake whenever a descriptor has something to read, a terminal's `Pty.fd()` say. `on_frame` reads it; one left unread, or at its end, is asked about again every frame, so `unwatch` it before closing it |
+| `redraw()` | on the loop's thread: one more frame, for a view that draws from a clock or from state no signal holds |
+
+After a sleep `on_frame` is handed the whole time that passed, while an animation starting then has had
+only its own frame. A `viewport` keeps the window drawing while it is on screen unless it is made with
+`live = false`. With a `control` socket open the loop still sleeps between frames, but looks at the socket
+sixty times a second.
+
+A hidden, covered or unfocused window is treated like any other: at rest it sleeps, and a program that
+never rests goes on being called. Resizing, uncovering it and moving it to another display are events, so
+each draws a frame.
+
 ## Drawing 3D in part of the window (since 0.2.12)
 
 An application opts in by naming the shader formats it supplies. Without `gpu`, it has today's window
