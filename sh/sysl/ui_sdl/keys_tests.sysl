@@ -4,7 +4,8 @@ module sh.sysl.ui_sdl
 import sh.sysl.ui.{Key, PointerReader, Press, Rect, code_editor, document, press, recorder, render, signal,
                    text_field, typed}
 import sh.sysl.sdl3.{Event, HINT_MAC_OPTION_AS_ALT, KMOD_ALT, KMOD_CTRL, KMOD_GUI, KMOD_LALT, KMOD_MODE, KMOD_RALT,
-                     KMOD_RCTRL, KMOD_SHIFT, SCANCODE_A, SCANCODE_LEFT, SCANCODE_RETURN, WINDOW_HIDDEN,
+                     KMOD_RCTRL, KMOD_SHIFT, KMOD_LSHIFT, KMOD_RSHIFT, SCANCODE_1, SCANCODE_6, SCANCODE_A,
+                     SCANCODE_EQUALS, SCANCODE_LEFT, SCANCODE_MINUS, SCANCODE_PERIOD, SCANCODE_RETURN, WINDOW_HIDDEN,
                      WINDOW_INPUT_FOCUS, WINDOW_RESIZABLE, get_hint, key_event, reset_hint, set_hint,
                      text_input_event}
 import sysl.text.cstring
@@ -213,3 +214,112 @@ private a_window_has_the_keyboard_when_sdl_says_so()
     assert(!has_keyboard(WINDOW_RESIZABLE))
     assert(!has_keyboard(WINDOW_HIDDEN))
 end a_window_has_the_keyboard_when_sdl_says_so
+
+// ## Shift with a character
+//
+// No video is started here, so SDL answers from its default layout, which is the US one.
+
+private named(sc: i32, ch: char, mods: u16) -> Option[Press] = key_press_as(sc, u32(ch), mods, true)
+
+@test
+private control_and_shift_name_the_shifted_character()
+    assert(key_press(SCANCODE_MINUS, u32('-'), KMOD_CTRL | KMOD_SHIFT) ==
+           Some(press(Key.Typed("_"), ctrl = true, shift = true)), "readline's undo")
+    assert(key_press(SCANCODE_6, u32('6'), KMOD_CTRL | KMOD_RSHIFT) ==
+           Some(press(Key.Typed("^"), ctrl = true, shift = true)), "vim's other file")
+    assert(key_press(SCANCODE_PERIOD, u32('.'), KMOD_CTRL | KMOD_LSHIFT) ==
+           Some(press(Key.Typed(">"), ctrl = true, shift = true)))
+end control_and_shift_name_the_shifted_character
+
+@test
+private meta_and_shift_name_the_shifted_character()
+    assert(named(SCANCODE_PERIOD, '.', KMOD_ALT | KMOD_SHIFT) ==
+           Some(press(Key.Typed(">"), alt = true, shift = true)), "to the end")
+    assert(named(SCANCODE_1, '1', KMOD_ALT | KMOD_SHIFT) == Some(press(Key.Typed("!"), alt = true, shift = true)))
+end meta_and_shift_name_the_shifted_character
+
+@test
+private without_shift_the_key_is_its_own_name()
+    assert(key_press(SCANCODE_MINUS, u32('-'), KMOD_CTRL) == Some(press(Key.Typed("-"), ctrl = true)))
+    assert(named(SCANCODE_PERIOD, '.', KMOD_ALT) == Some(press(Key.Typed("."), alt = true)))
+end without_shift_the_key_is_its_own_name
+
+@test
+private a_letter_with_shift_is_still_the_letter()
+    assert(key_press(SCANCODE_A, u32('a'), KMOD_CTRL | KMOD_SHIFT) ==
+           Some(press(Key.Typed("a"), ctrl = true, shift = true)))
+    assert(named(SCANCODE_A, 'a', KMOD_ALT | KMOD_SHIFT) == Some(press(Key.Typed("a"), alt = true, shift = true)))
+end a_letter_with_shift_is_still_the_letter
+
+// A layout that makes `plain` alone and `shifted` with Shift, asked about a key whose event said `code`.
+private on_layout(code: u32, plain: u32, shifted: u32, mods: u16) -> string
+    val p = key_press_on(SCANCODE_A, code, mods, true, held -> if (held & KMOD_SHIFT) != 0 then shifted else plain)
+
+    p.unwrap().key match
+        Key.Typed(t) -> t
+        _ -> ""
+end on_layout
+
+private const CTRL_SHIFT: u16 = KMOD_CTRL | KMOD_SHIFT
+
+@test
+private the_shifted_character_is_the_layouts()
+    assert_eq(on_layout(u32('7'), u32('7'), u32('/'), CTRL_SHIFT), "/", "German 7")
+    assert_eq(on_layout(u32('.'), u32('.'), u32(':'), CTRL_SHIFT), ":", "German period")
+    assert_eq(on_layout(0xdf, 0xdf, u32('?'), CTRL_SHIFT), "?", "German sharp s shifts to no letter")
+    assert_eq(on_layout(u32('6'), u32('6'), u32('&'), KMOD_ALT | KMOD_SHIFT), "&", "Meta too")
+end the_shifted_character_is_the_layouts
+
+@test
+private a_layouts_own_letter_stays_the_letter()
+    assert_eq(on_layout(0xe4, 0xe4, 0xc4, CTRL_SHIFT), "ä", "German a-umlaut")
+    assert_eq(on_layout(0xe9, 0xe9, 0xf6, CTRL_SHIFT), "é", "Swiss: one letter shifts to another")
+    assert_eq(on_layout(u32('i'), u32('i'), 0x130, CTRL_SHIFT), "i", "Turkish dotted I")
+end a_layouts_own_letter_stays_the_letter
+
+// **SDL names a key by another layout in two cases**, and the shifted character of this one would then
+// belong to a different key.
+@test
+private a_keycode_the_layout_does_not_make_is_kept()
+    assert_eq(on_layout(u32('.'), 0x44e, 0x42e, CTRL_SHIFT), ".", "Latin fallback on a Cyrillic key")
+    assert_eq(on_layout(u32('1'), u32('&'), u32('1'), CTRL_SHIFT), "1", "a French number row")
+    assert_eq(on_layout(u32('6'), u32('-'), u32('6'), CTRL_SHIFT), "6")
+end a_keycode_the_layout_does_not_make_is_kept
+
+@test
+private a_shifted_key_with_no_character_keeps_the_keys_name()
+    assert_eq(on_layout(u32('-'), u32('-'), 0, CTRL_SHIFT), "-")
+    assert_eq(on_layout(u32('-'), u32('-'), 0x40000050, CTRL_SHIFT), "-")
+end a_shifted_key_with_no_character_keeps_the_keys_name
+
+@test
+private without_shift_or_with_command_the_layout_is_not_asked()
+    assert_eq(on_layout(u32('-'), u32('-'), u32('_'), KMOD_CTRL), "-")
+    assert_eq(on_layout(u32('='), u32('='), u32('+'), KMOD_GUI | CTRL_SHIFT), "=")
+end without_shift_or_with_command_the_layout_is_not_asked
+
+// **Command keeps the key's own name**, so Cmd+Shift+= is still the zoom key and Cmd+Shift+. still the
+// period, with Control held or not.
+@test
+private command_and_shift_keep_the_keys_own_name()
+    val m = modifiers_of(KMOD_GUI | KMOD_CTRL | KMOD_SHIFT)
+
+    for (sc, ch, name) in [(SCANCODE_EQUALS, '=', "="), (SCANCODE_PERIOD, '.', "."), (SCANCODE_A, 'z', "z")]
+        assert(key_press(sc, u32(ch), KMOD_GUI | KMOD_CTRL | KMOD_SHIFT) ==
+               Some(Press(Key.Typed(name), m.shift, m.ctrl, m.alt, m.cmd)))
+
+#if macos
+    assert(key_press(SCANCODE_EQUALS, u32('='), KMOD_GUI | KMOD_SHIFT) ==
+           Some(press(Key.Typed("="), cmd = true, shift = true)))
+#endif
+end command_and_shift_keep_the_keys_own_name
+
+@test
+private the_typist_names_the_shifted_character_and_drops_its_text()
+    val u = cstring("_")
+    var t = typist()
+
+    assert(t.hear(key_event(1, 0, SCANCODE_MINUS, u32('-'), KMOD_CTRL | KMOD_SHIFT, true), false) ==
+           Some(press(Key.Typed("_"), ctrl = true, shift = true)))
+    assert(t.hear(text_input_event(1, u.ptr), false).is_none())
+end the_typist_names_the_shifted_character_and_drops_its_text

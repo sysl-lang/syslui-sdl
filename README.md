@@ -5,7 +5,7 @@ one driver, for a desktop and for a phone.**
 
 ```
 dependencies {
-  syslui-sdl { git = "github.com/sysl-lang/syslui-sdl", version = "0.2.42" }
+  syslui-sdl { git = "github.com/sysl-lang/syslui-sdl", version = "0.2.43" }
 }
 ```
 
@@ -188,6 +188,17 @@ For syslUI 0.2.12's additions, which a terminal needs:
 - **A chord is heard once.** Where the platform also makes text of the key, that text is dropped.
 - **`c.window_focused()` is SDL's own answer for the window**, read before each frame, so it is right
   for a window opened behind another and whatever `on_event` does with the focus events.
+
+## Shift in a Ctrl or Meta chord (since 0.2.43)
+
+- **A chord with Ctrl or Meta and Shift is named by the character the keyboard's layout gives with
+  Shift**: on a US keyboard Ctrl+Shift+- is `Typed("_")`, Ctrl+Shift+6 is `Typed("^")` and Meta+Shift+.
+  is `Typed(">")`, with `shift` still set. It used to be the unshifted key.
+- **A letter is always named in lower case**, so match Ctrl+Shift+B as `Typed("b")` with `shift`.
+- **A chord with Command is named by the key itself**, so Cmd+Shift+= is still `Typed("=")` and
+  Cmd+Shift+. is still `Typed(".")`.
+- **The key keeps its own name where the layout cannot say**: a punctuation key of a non-Latin layout
+  that SDL names by its US character, and a number row that types digits only with Shift.
 
 ## What stays with the application
 
