@@ -157,10 +157,12 @@ end system_fallbacks
 // missing, so that a file of tens of megabytes costs the pages its glyphs are on, and those only then.
 //
 // A canvas a program makes for itself takes these: `pluto_canvas(vg, face, 14.0, fallbacks = …)`.
-mapped_fallback(f: FontFile) -> &FallbackFont
+//
+// `private_use = false` for a font nobody chose, as those of `system_fallbacks` are; see `fallback_font`.
+mapped_fallback(f: FontFile, private_use: bool = true) -> &FallbackFont
     val kept: &Kept = Kept(None)
 
-    fallback_font(() -> kept.read(f.path), f.index)
+    fallback_font(() -> kept.read(f.path), f.index, private_use)
 end mapped_fallback
 
 // Holds a font's mapping for as long as the closure that answered its bytes.
@@ -209,7 +211,7 @@ private[ui_sdl] open_faces(path: string, styles: Option[FontFiles],
                 if !is_file(f.path) then return Err(s"there is no font at ${f.path}")
 
                 spare.push(mapped_fallback(f))
-        None -> for f in system_fallbacks().view() do spare.push(mapped_fallback(f))
+        None -> for f in system_fallbacks().view() do spare.push(mapped_fallback(f, private_use = false))
 
     styles match
         Some(f) -> Ok(Faces(regular, named_face(f.bold)?, named_face(f.italic)?, named_face(f.bold_italic)?, spare))
