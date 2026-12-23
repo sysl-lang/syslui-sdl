@@ -739,8 +739,6 @@ run(a: &App) -> Result[unit, string]
 
             rested = ticks_ns() - slept_from
 
-    retire_wake()
-
     // The viewports outlive this call and what they show dies with the renderer.
     stage match
         Some(s) ->

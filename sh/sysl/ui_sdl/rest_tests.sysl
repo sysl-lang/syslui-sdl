@@ -6,7 +6,7 @@ module sh.sysl.ui_sdl
 
 import sh.sysl.ui.*
 import sh.sysl.sdl3.{EVENT_USER, EVENT_WINDOW_EXPOSED, Event, EventKind, HINT_VIDEO_DRIVER, INIT_VIDEO, MouseButton,
-                     init, mouse_button_event, mouse_motion_event, poll_event, push_event, quit, register_events,
+                     init, mouse_button_event, mouse_motion_event, push_event, quit, register_events,
                      set_hint, ticks_ns, user_event, user_event_of}
 import sysl.net.{unix, unix_connect}
 import sysl.process.{pid, pipe}
@@ -305,7 +305,7 @@ private an_uncovered_window_is_drawn_again()
     )
 
     assert(t.sent, "the event arrived")
-    assert(s.painted > t.count, "and was drawn for")
+    assert(s.painted >= t.count + 2, s"and was drawn for, with the frame after it: ${s.painted - t.count}")
     assert(s.painted < t.count + 6, s"and then the window rested: ${s.painted - t.count}")
 end an_uncovered_window_is_drawn_again
 
@@ -378,8 +378,8 @@ end a_write_after_rest_is_shown
 
 // ### Waking
 
-// SDL started again hands its types out from the beginning, so the ones the program takes then are the
-// ones an earlier run had, and they are the program's.
+// The type the loop took stays its own when SDL is shut down and started again, so the ones the program
+// takes then are the program's.
 @test
 private a_type_the_program_reserves_between_runs_is_its_own()
     val v = counted()
@@ -423,25 +423,6 @@ private a_wake_before_the_run_does_not_hide_the_next()
 
     assert(took < 10.0, s"$took seconds")
 end a_wake_before_the_run_does_not_hide_the_next
-
-// A wake sent as a run ends is not left for whoever reads SDL's queue next.
-@test
-private a_run_leaves_no_wake_on_the_queue()
-    open_with(counted(), dt ->
-        stop()
-        wake()
-    )
-
-    loop
-        poll_event() match
-            Some(e) -> e.kind() match
-                EventKind.Other(k) -> assert(k <= EVENT_USER, "a wake was left behind")
-                _ -> ()
-            None -> break
-
-    wake()
-    assert(poll_event().is_none(), "and one sent afterwards goes nowhere")
-end a_run_leaves_no_wake_on_the_queue
 
 // Two sides that take turns: a thread bumps `asked` and wakes the loop, and the loop answers in `heard`.
 private struct Turns
