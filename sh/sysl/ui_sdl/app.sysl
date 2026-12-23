@@ -7,6 +7,7 @@ import sh.sysl.sdl3.{BlendMode, PixelFormat, Renderer, ScaleMode, Surface, GpuDe
                      mod_state, error, set_hint, system_theme, INIT_VIDEO, WINDOW_HIDDEN,
                      WINDOW_HIGH_PIXEL_DENSITY, WINDOW_INPUT_FOCUS, WINDOW_RESIZABLE, Window}
 import sh.sysl.sdl3.control.{Control, Pass, Request, Routed, listen}
+import sysl.buf.Buf
 import sysl.slices.as_ptr
 
 // Skitter is a phone framework, so only an Android build has it (the manifest's `if = "android"`),
@@ -128,6 +129,10 @@ struct App
     // `font_family` finds them; `Some` takes exactly these, and `run` answers an error if one will
     // not open.
     styles: Option[FontFiles]
+
+    // The faces to look in, in order, for a character `font` lacks. `None` takes the machine's own, as
+    // `system_fallbacks` finds them; `Some` takes exactly these. Each is opened when it is first needed.
+    fallbacks: Option[Buf[FontFile]]
 end App
 
 // An application, with the parts most of them do not need already answered.
@@ -136,9 +141,9 @@ app(title: string, tree: &Fn() -> &View, ground: &Fn() -> u32, width: int = 900,
     size: f32 = 15.0, on_frame: &Fn(real) -> unit = dt -> (), on_pause: &Fn() -> unit = () -> (),
     on_resume: &Fn() -> unit = () -> (), gpu: u32 = 0, control: string = "",
     routes: &Fn(Request) -> Routed = req -> Pass, hidden: bool = false,
-    styles: Option[FontFiles] = None) -> &App =
+    styles: Option[FontFiles] = None, fallbacks: Option[Buf[FontFile]] = None) -> &App =
     App(title, width, height, tree, ground, on_event, on_frame, on_pause, on_resume, font, size, gpu,
-        control, routes, hidden, styles)
+        control, routes, hidden, styles, fallbacks)
 
 // ## What an Android application has to reach
 //
@@ -415,7 +420,7 @@ run(a: &App) -> Result[unit, string]
     if path == "" then return Err("no font this driver knows about is on this machine")
 
     // Before the window, so that a font that will not open is an answer and not a window that flashes up.
-    val faces = open_faces(path, a.styles)?
+    val faces = open_faces(path, a.styles, a.fallbacks)?
     val window = create_window(a.title, i32(a.width), i32(a.height), create_flags(a.hidden)).expect("a window")
 
     // **An application with viewports has its renderer on a GPU device**, and one without never makes a
