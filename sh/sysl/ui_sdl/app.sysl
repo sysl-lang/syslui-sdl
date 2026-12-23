@@ -4,8 +4,8 @@ import sh.sysl.ui.*
 import sh.sysl.plutovg
 import sh.sysl.sdl3.{BlendMode, PixelFormat, Renderer, ScaleMode, Surface, GpuDevice, TextureAccess, Event, EventKind,
                      SystemTheme, init, create_window, create_gpu_renderer, gpu_device, poll_event, ticks_ns,
-                     mod_state, error, set_hint, system_theme, INIT_VIDEO, WINDOW_HIDDEN,
-                     WINDOW_HIGH_PIXEL_DENSITY, WINDOW_INPUT_FOCUS, WINDOW_RESIZABLE, Window}
+                     mod_state, error, clipboard_text, set_clipboard_text, set_hint, system_theme, INIT_VIDEO,
+                     WINDOW_HIDDEN, WINDOW_HIGH_PIXEL_DENSITY, WINDOW_INPUT_FOCUS, WINDOW_RESIZABLE, Window}
 import sh.sysl.sdl3.control.{Control, Pass, Request, Routed, listen}
 import sysl.buf.Buf
 import sysl.slices.as_ptr
@@ -279,9 +279,8 @@ private[ui_sdl] hear(next: Appearance)
 //     val on_event = e -> e.kind() == EventKind.KeyDown && !typing() && shortcut(e)
 //
 // **It is the focus the last frame was drawn with**, because focus moves when a frame is drawn: a key
-// that arrives in the same batch of events as the click focusing a field still reads `false`. A
-// resized window draws on a fresh canvas, which holds no focus, so it reads `false` from then until a
-// field is focused again. Before `run` has started, and after it returns, it answers `false`.
+// that arrives in the same batch of events as the click focusing a field still reads `false`. A window
+// resized keeps its focus. Before `run` has started, and after it returns, it answers `false`.
 typing() -> bool = keyboard_taken
 private var keyboard_taken: bool = false
 
@@ -471,6 +470,9 @@ run(a: &App) -> Result[unit, string]
                                       i32(1)).expect("a streaming texture")
     var c = faces.canvas(vg, a.size)
 
+    // What a field cuts and copies goes to every other program, and what it pastes is theirs.
+    c.board.share_clipboard(() -> clipboard_text(), t -> copy_out(t))
+
     // Before the first tree, so a window opened on a dark desktop is dark from its first frame.
     hear(appearance_of(system_theme()))
 
@@ -527,16 +529,11 @@ run(a: &App) -> Result[unit, string]
             tex = renderer.create_texture(PixelFormat.Argb8888, TextureAccess.Streaming, pw, ph)
                           .expect("a streaming texture")
 
-            // **A window resized under a held button keeps that button's drag**, as `down` keeps
-            // the primary's.
-            val held = c.chord
-
-            c = faces.canvas(vg, a.size)
-            c.chord = held
+            // **The same canvas on the new surface**, so a window that changes its size keeps the
+            // field being typed in, what each can undo, and the button being held.
+            c.draw_on(vg)
             have_w = int(pw)
             have_h = int(ph)
-            focused = NOBODY
-            keyboard_taken = false
             busy = true
 
             device match
@@ -653,7 +650,7 @@ run(a: &App) -> Result[unit, string]
         c.chord.keys = modifiers_of(mod_state())
 
         // **Asked of the window rather than kept from its events**, so an application whose `on_event`
-        // takes one, a window opened behind another and a canvas made anew by a resize all agree.
+        // takes one and a window opened behind another both agree.
         c.board.active = has_keyboard(window.flags())
         c.tick(dt, still)
         c.taps.reset()
@@ -763,6 +760,12 @@ run(a: &App) -> Result[unit, string]
     Ok(())
 end run
 
+// `s` on the system's clipboard. One the system refuses is a copy that did not happen, which is all a field
+// could say of it.
+private copy_out(s: string) -> unit
+    set_clipboard_text(s)
+    ()
+
 // How often a sleeping loop looks for what no event tells it of, in milliseconds, or zero where there is
 // nothing of the kind: a control socket's clients at about the pace a frame would have found them, and a
 // phone's system bars four times a second.
@@ -813,8 +816,8 @@ private[ui_sdl] overlay(control: Option[&Control], renderer: &Renderer, to_pixel
         None -> ()
 end overlay
 
-// Point the stage at the canvas of the current surface, keeping the viewports it has seen. A surface's
-// canvas is replaced whenever the window changes size.
+// Point the stage at the drawing canvas of the current surface, keeping the viewports it has seen. It is
+// replaced whenever the window changes size.
 private place_stage(device: &GpuDevice, renderer: &Renderer, vg: &plutovg.Canvas, k: real)
     stage match
         Some(s) ->

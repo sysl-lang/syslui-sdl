@@ -1,8 +1,8 @@
 module sh.sysl.ui_sdl
 @tests
 
-import sh.sysl.ui.{Key, PointerReader, Press, Rect, code_editor, document, press, recorder, render, signal,
-                   text_field, typed}
+import sh.sysl.ui.{Key, PointerReader, Press, Rect, Selection, code_editor, document, press, recorder, render,
+                   signal, text_field, typed}
 import sh.sysl.sdl3.{Event, HINT_MAC_OPTION_AS_ALT, KMOD_ALT, KMOD_CTRL, KMOD_GUI, KMOD_LALT, KMOD_MODE, KMOD_RALT,
                      KMOD_RCTRL, KMOD_SHIFT, KMOD_LSHIFT, KMOD_RSHIFT, SCANCODE_1, SCANCODE_6, SCANCODE_A,
                      SCANCODE_EQUALS, SCANCODE_LEFT, SCANCODE_MINUS, SCANCODE_PERIOD, SCANCODE_RETURN, WINDOW_HIDDEN,
@@ -43,28 +43,36 @@ private control_on_a_mac_is_no_shortcut()
     assert(key_press(SCANCODE_A, u32('a'), KMOD_CTRL | KMOD_GUI).unwrap().command, "Command with it still is one")
 end control_on_a_mac_is_no_shortcut
 
-// **A field and the editor do with it what they did when it never arrived**: nothing.
-@test
-private control_with_a_letter_does_nothing_to_text_on_a_mac()
+// What Control with `ch` leaves of "hello" in a field and in the editor, each with its caret after the
+// second letter.
+private after_control(ch: char) -> (string, string)
+    val p = key_press(SCANCODE_A, u32(ch), KMOD_CTRL).unwrap()
     val s = signal("hello")
     val d = document("hello")
-    val e = code_editor(d, 2)
+    var c = recorder()
 
-    for ch in ['a', 'c', 'e', 'k', 'v', 'x', 'z']
-        val p = key_press(SCANCODE_A, u32(ch), KMOD_CTRL).unwrap()
-        var c = recorder()
+    c.take_focus(1)
+    c.edit(Selection(2, 2))
+    c.key(p)
+    render(text_field(s, 1), &c, PANE)
 
-        c.take_focus(1)
-        c.key(p)
-        render(text_field(s, 1), &c, PANE)
-        c.take_focus(2)
-        c.key(p)
-        render(e, &c, PANE)
+    d.go(0, 2)
+    c.take_focus(2)
+    c.key(p)
+    render(code_editor(d, 2), &c, PANE)
+    (s.read(), d.text())
+end after_control
 
-    assert_eq(s.read(), "hello")
-    assert_eq(d.text(), "hello")
-    assert_eq(d.selected(), "")
-end control_with_a_letter_does_nothing_to_text_on_a_mac
+// **The system's own Control letters edit text, and the shortcuts' letters are none of them.**
+@test
+private control_with_a_letter_on_a_mac_is_the_systems_key_or_nothing()
+    for ch in ['a', 'c', 'e', 'v', 'x', 'z']
+        assert(after_control(ch) == ("hello", "hello"), s"Control+$ch")
+
+    assert(after_control('k') == ("he", "he"), "K deletes to the line's end")
+    assert(after_control('d') == ("helo", "helo"), "D the letter after the caret")
+    assert(after_control('h') == ("hllo", "hllo"), "H the one before it")
+end control_with_a_letter_on_a_mac_is_the_systems_key_or_nothing
 #endif
 
 // **Nothing between the driver and the view takes it**, on Linux where Ctrl is the shortcut key either:

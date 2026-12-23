@@ -53,7 +53,7 @@ program taking shortcuts a fixed-size, density-unaware window allows.
 |---|---|
 | SDL init, window, renderer, event pump, frame | **no** — identical |
 | density → canvas scale, touch → points | **no** — a retina Mac is 2.0 |
-| surface and texture rebuilt on resize | **no** — any resizable window |
+| surface and texture rebuilt on resize, the focus and the edits to undo kept | **no** — any resizable window |
 | `start`/`stop_text_input` on focus | **no** — needed on a desktop too, and `stop` is a no-op there |
 | `@export("SDL_main")` instead of `main` | **yes** |
 | the JNI method reporting the system bars | **yes**, and it is `sysl-lang/skitter`'s now |
@@ -211,9 +211,12 @@ For syslUI 0.2.12's additions, which a terminal needs:
   **A program upgrading from 0.1.1 deletes its export and its `set_insets` call together**; there is
   nothing to replace them with, which is the point.
 - **Its shortcuts.** `on_event` sees every event before the driver does and answers `true` to say it
-  has dealt with one — which is where ⌘C and escape go. A driver that guessed at those would be
-  wrong for the second program that used it. The wheel is the driver's since 0.2.2, because it
-  scrolls a list; a program wanting it for something else answers `true` to it here. **A shortcut that
+  has dealt with one — which is where ⌘S and escape go. A driver that guessed at those would be
+  wrong for the second program that used it. **⌘C, ⌘X and ⌘V in a text field are not the program's
+  to do**: the driver gives syslUI the system clipboard, so a field copies to and pastes from every other
+  program, and an `on_event` that takes those keys while `typing()` is true takes them from the field.
+  The wheel is the driver's since 0.2.2, because it scrolls a list; a program wanting it for something
+  else answers `true` to it here. **A shortcut that
   is a plain key asks `typing()` first** (since 0.2.32): it is true while a text field has the keyboard,
   the focus the last frame was drawn with, so `r` typed into a field is not also the program's `r`:
 

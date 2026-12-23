@@ -1,0 +1,120 @@
+module sh.sysl.ui_sdl
+@tests
+
+import sh.sysl.ui.*
+import sh.sysl.sdl3.{HINT_VIDEO_DRIVER, KMOD_CTRL, KMOD_GUI, MouseButton, SCANCODE_A, clipboard_text, key_event,
+                     mouse_button_event, push_event, set_clipboard_text, set_hint}
+
+// What the window gives a field besides its keys: the clipboard every other program shares, and a focus, a
+// caret and edits that outlast a change of its size. `run` itself, on SDL's dummy video driver.
+
+// `v` in a window, with `step` called on each frame with its number, until it says it is done.
+private play(v: &View, step: &Fn(int) -> bool)
+    var frame = signal(0)
+
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    run(app("window", () -> v, () -> 0u32, width = 160, height = 80, on_frame = dt ->
+        val n = frame.read()
+
+        frame.set(n + 1)
+        if step(n) then stop()
+    )).unwrap()
+end play
+
+#if macos
+private const SHORTCUT: u16 = KMOD_GUI
+#else
+private const SHORTCUT: u16 = KMOD_CTRL
+#endif
+
+// The shortcut key held and `ch` pressed. **A step's key is in the next frame's events**, so what it did is
+// looked at two steps on.
+private chord_key(ch: char) = push_event(key_event(0, 0, SCANCODE_A, u32(ch), SHORTCUT, true))
+
+@test
+private a_field_shares_the_clipboard_of_every_other_program()
+    val t = signal("mine")
+    val heard = signal("")
+
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    focus(1)
+    play(text_field(t, 1, 140), n ->
+        n match
+            1 -> set_clipboard_text("before")
+            2 -> chord_key('c')
+            5 ->
+                heard.set(clipboard_text())
+                set_clipboard_text("theirs")
+                chord_key('v')
+            8 -> chord_key('a')
+            10 -> chord_key('x')
+            _ -> ()
+        n == 13
+    )
+
+    assert_eq(heard.read(), "mine", "a copy goes out")
+    assert_eq(t.read(), "", "a paste comes in, and is cut again")
+end a_field_shares_the_clipboard_of_every_other_program
+
+@test
+private a_paste_is_what_another_program_copied_last()
+    val t = signal("mine")
+
+    focus(1)
+    play(text_field(t, 1, 140), n ->
+        if n == 2
+            set_clipboard_text("theirs")
+            chord_key('v')
+        n == 6
+    )
+
+    assert_eq(t.read(), "theirs")
+end a_paste_is_what_another_program_copied_last
+
+@test
+private a_resized_window_keeps_its_field_and_what_it_can_undo()
+    val t = signal("one")
+    val was = signal("")
+    val kept = signal(false)
+    val blurs = signal(0)
+
+    focus(1)
+    play(text_field(t, 1, 140, on_blur = () -> blurs.set(blurs.read() + 1)), n ->
+        n match
+            2 ->
+                set_clipboard_text("two")
+                chord_key('v')
+            5 ->
+                was.set(t.read())
+                window().unwrap().set_size(300, 150)
+            9 ->
+                kept.set(typing())
+                chord_key('z')
+            _ -> ()
+        n == 12
+    )
+
+    assert_eq(was.read(), "two")
+    assert(kept.read(), "the field still has the keyboard")
+    assert_eq(t.read(), "one", "and its edits")
+    assert_eq(blurs.read(), 0, "having never lost it")
+end a_resized_window_keeps_its_field_and_what_it_can_undo
+
+// **A window resized under a held button has been pressed once**, not again at its new size.
+@test
+private a_resize_is_not_another_press()
+    val taps = signal(0)
+    val size = signal(0)
+
+    play(PointerReader((c, r) ->
+        size.set(r.w)
+        if c.tapped(r) then taps.set(taps.read() + 1)
+    ), n ->
+        if n == 2 then push_event(mouse_button_event(0, 0, MouseButton.Left, true, 1, 20.0, 12.0))
+        if n == 5 then window().unwrap().set_size(300, 150)
+        n == 10
+    )
+
+    assert_eq(size.read(), 300, "it was resized")
+    assert_eq(taps.read(), 1)
+end a_resize_is_not_another_press
