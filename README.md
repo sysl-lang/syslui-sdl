@@ -5,7 +5,7 @@ one driver, for a desktop and for a phone.**
 
 ```
 dependencies {
-  syslui-sdl { git = "github.com/sysl-lang/syslui-sdl", version = "0.2.43" }
+  syslui-sdl { git = "github.com/sysl-lang/syslui-sdl", version = "0.3.0" }
 }
 ```
 
@@ -189,7 +189,7 @@ For syslUI 0.2.12's additions, which a terminal needs:
 - **`c.window_focused()` is SDL's own answer for the window**, read before each frame, so it is right
   for a window opened behind another and whatever `on_event` does with the focus events.
 
-## Shift in a Ctrl or Meta chord (since 0.2.43)
+## Shift in a Ctrl or Meta chord (since 0.3.0)
 
 - **A chord with Ctrl or Meta and Shift is named by the character the keyboard's layout gives with
   Shift**: on a US keyboard Ctrl+Shift+- is `Typed("_")`, Ctrl+Shift+6 is `Typed("^")` and Meta+Shift+.

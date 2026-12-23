@@ -149,8 +149,10 @@ private the_machines_own_fallbacks_draw_han()
     assert_eq(a.text_size("漢字").h, a.text_size("a").h, "on a line no taller")
 end the_machines_own_fallbacks_draw_han
 
-// The faces reach the canvas in the right places: each style is drawn exactly as PlutoVG draws the
-// file found for it.
+// The faces reach the canvas in the right places: each style is drawn as PlutoVG draws the file found
+// for it. A byte may be off by 2, because the canvas paints glyphs it keeps, each rasterized by itself
+// at a place within the pixel rounded to a 1024th, where PlutoVG fills the whole run as one path.
+// Another face differs by far more.
 @test
 private the_system_family_draws_each_style_with_its_own_face()
     val path = system_font()
@@ -182,7 +184,9 @@ private the_system_family_draws_each_style_with_its_own_face()
                 var ink = 0
 
                 for i in 0..<a.len
-                    assert_eq(a[i], b[i], s"${f.path} ${f.index}, byte ${i}")
+                    val off = int(a[i]) - int(b[i])
+
+                    assert(-2 <= off && off <= 2, s"${f.path} ${f.index}, byte ${i}: ${a[i]} for ${b[i]}")
                     ink += int(a[i])
 
                 assert(ink > 0, "something was drawn")
