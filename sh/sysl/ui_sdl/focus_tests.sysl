@@ -1,0 +1,536 @@
+module sh.sysl.ui_sdl
+@tests
+
+import sh.sysl.ui.*
+import sh.sysl.sdl3.{EVENT_KEY_DOWN, EVENT_WILL_ENTER_BACKGROUND, EVENT_WINDOW_EXPOSED, EVENT_WINDOW_FOCUS_LOST,
+                     Event, EventKind, HINT_VIDEO_DRIVER, KMOD_ALT, KMOD_CTRL, KMOD_GUI, KMOD_SHIFT, SCANCODE_A,
+                     SCANCODE_LEFT, SCANCODE_RETURN, SCANCODE_SPACE, SCANCODE_TAB, key_event, push_event, set_hint,
+                     text_input_event, user_event_of}
+import sh.sysl.sdl3.c
+import sysl.buf.{Buf, buf}
+import sysl.raw.ptr_cast
+import sysl.text.cstring
+
+// The keyboard on buttons: a key heard going down and coming up, the moves an application asks for, and the
+// loop that joins the two.
+
+// ## Keys going down and coming up
+
+private val SPACE: Key = Key.Typed(" ")
+
+private key_down(sc: i32, code: u32, mods: u16 = 0) -> Event = key_event(1, 0, sc, code, mods, true)
+private key_let_go(sc: i32, code: u32, mods: u16 = 0) -> Event = key_event(1, 0, sc, code, mods, false)
+
+private space_down(mods: u16 = 0) -> Event = key_down(SCANCODE_SPACE, u32(' '), mods)
+private space_up(mods: u16 = 0) -> Event = key_let_go(SCANCODE_SPACE, u32(' '), mods)
+private enter_down() -> Event = key_down(SCANCODE_RETURN, 0x0d)
+private enter_up() -> Event = key_let_go(SCANCODE_RETURN, 0x0d)
+
+// The key held on, as the window system says it again and again.
+private repeated(sc: i32, code: u32) -> Event
+    var k = c.KeyboardEvent(EVENT_KEY_DOWN, 0, 0, 1, 0, sc, code, 0, 0, true, true, [0; 90])
+    val p: *c.Event = ptr_cast(&k)
+
+    Event(*p)
+end repeated
+
+private only(up: Buf[Key], k: Key) -> bool = up.len() == 1 && up.view()[0] == k
+
+@test
+private a_key_comes_up_as_it_went_down()
+    var t = typist()
+
+    t.hear(enter_down(), false)
+    assert(only(t.released(enter_up()), Key.Enter))
+    assert(t.released(enter_up()).len() == 0, "and once")
+
+    t.hear(key_down(SCANCODE_A, u32('b'), KMOD_CTRL), false)
+    assert(only(t.released(key_let_go(SCANCODE_A, u32('b'))), Key.Typed("b")), "a chord, its Control let go first")
+end a_key_comes_up_as_it_went_down
+
+@test
+private a_key_nobody_heard_go_down_does_not_come_up()
+    var t = typist()
+
+    assert(t.released(enter_up()).len() == 0, "taken by the application")
+    t.hear(key_down(SCANCODE_A, u32('a')), false)
+    assert(t.released(key_let_go(SCANCODE_A, u32('a'))).len() == 0, "a letter, which is its text")
+end a_key_nobody_heard_go_down_does_not_come_up
+
+@test
+private two_keys_held_come_up_each_by_itself()
+    var t = typist()
+
+    t.hear(enter_down(), false)
+    t.hear(space_down(), false)
+    assert(only(t.released(space_up()), SPACE))
+    assert(only(t.released(enter_up()), Key.Enter))
+end two_keys_held_come_up_each_by_itself
+
+// **Where text is typed Space is its text**, and the key is still what says it came up.
+@test
+private a_space_that_is_text_is_let_go_by_its_key()
+    val s = cstring(" ")
+    var t = typist()
+
+    assert(t.hear(space_down(), false).is_none(), "the text will say it")
+    assert(t.hear(text_input_event(1, s.ptr), false) == Some(typed(" ")))
+    assert(t.released(text_input_event(1, s.ptr)).len() == 0, "still down")
+    assert(only(t.released(space_up()), SPACE))
+end a_space_that_is_text_is_let_go_by_its_key
+
+@test
+private a_space_with_no_text_to_come_is_heard_from_its_key()
+    val s = cstring(" ")
+    var t = typist()
+
+    assert(t.hear(space_down(), false, true) == Some(typed(" ")))
+    assert(t.hear(text_input_event(1, s.ptr), false, true).is_none(), "once, though text came after all")
+    assert(only(t.released(space_up()), SPACE))
+    assert(t.hear(space_down(KMOD_SHIFT), false, true) == Some(press(SPACE, shift = true)), "Shift with it")
+end a_space_with_no_text_to_come_is_heard_from_its_key
+
+@test
+private only_a_plain_space_is_heard_that_way()
+    var t = typist()
+
+    assert(t.hear(space_down(KMOD_ALT), false, true).is_none(), "Alt composes")
+    assert(t.hear(key_down(SCANCODE_A, u32('a')), false, true).is_none(), "a letter presses nothing")
+    assert(t.hear(space_down(KMOD_CTRL), false, true) == Some(press(SPACE, ctrl = true)), "a chord stays one")
+end only_a_plain_space_is_heard_that_way
+
+// An on-screen keyboard's Space, or an input method's, has no key to come up.
+@test
+private a_space_with_no_key_is_let_go_at_once()
+    val s = cstring(" ")
+    val a = cstring("a")
+    val two = cstring("  ")
+    var t = typist()
+
+    assert(only(t.released(text_input_event(1, s.ptr)), SPACE))
+    assert(t.released(text_input_event(1, a.ptr)).len() == 0)
+    assert(t.released(text_input_event(1, two.ptr)).len() == 0, "a run of text is no key")
+end a_space_with_no_key_is_let_go_at_once
+
+@test
+private a_repeat_is_heard_like_the_key()
+    var t = typist()
+
+    assert(t.hear(key_down(SCANCODE_LEFT, 0), false).is_some())
+    assert(t.hear(repeated(SCANCODE_LEFT, 0), false) == Some(press(Key.Left)))
+    assert(t.hear(repeated(SCANCODE_LEFT, 0), false, true) == Some(press(Key.Left)), "and by a slider")
+    assert(only(t.released(key_let_go(SCANCODE_LEFT, 0)), Key.Left), "one key, however often said")
+end a_repeat_is_heard_like_the_key
+
+// The Enter an application took to show a button must not go on to press it.
+@test
+private the_repeats_of_a_key_taken_elsewhere_press_nothing()
+    var t = typist()
+
+    assert(t.hear(repeated(SCANCODE_RETURN, 0x0d), false, true).is_none())
+    assert(t.hear(repeated(SCANCODE_SPACE, u32(' ')), false, true).is_none())
+    assert(t.hear(repeated(SCANCODE_LEFT, 0), false, true).is_some(), "an arrow moves by its repeats")
+    assert(t.hear(repeated(SCANCODE_RETURN, 0x0d), false).is_some(), "and an area breaks lines by them")
+end the_repeats_of_a_key_taken_elsewhere_press_nothing
+
+@test
+private a_window_that_loses_the_keyboard_lets_every_key_go()
+    for kind in [EVENT_WINDOW_FOCUS_LOST, EVENT_WILL_ENTER_BACKGROUND]
+        var t = typist()
+
+        t.hear(enter_down(), false)
+        t.hear(space_down(), false)
+        assert(t.released(user_event_of(EVENT_WINDOW_EXPOSED, 0)).len() == 0, "another event lets go of nothing")
+        assert(t.released(user_event_of(kind, 0)).len() == 2)
+        assert(t.released(enter_up()).len() == 0, "already up")
+end a_window_that_loses_the_keyboard_lets_every_key_go
+
+// ## Moves asked for by an application
+
+private val FORM: Rect = Rect(0, 0, 200, 400)
+
+private nothing() = ()
+
+private three() -> &View =
+    column([button("one", nothing, id = 1), text_field(signal(""), 2), button("three", nothing, id = 3)])
+
+// A frame as `run` has it: the requests, then the tree; and then whoever has the keyboard.
+private framed(v: &View, c: *Recorder) -> int
+    apply_focus(c)
+    render(v, c, FORM)
+    c.focus()
+end framed
+
+@test
+private a_move_goes_on_and_back_and_round()
+    val v = three()
+    var c = recorder()
+
+    assert_eq(framed(v, &c), NOBODY)
+    focus_next()
+    assert_eq(framed(v, &c), 1)
+    focus_next()
+    assert_eq(framed(v, &c), 2)
+    assert_eq(framed(v, &c), 2, "a request is applied once")
+    focus_previous()
+    assert_eq(framed(v, &c), 1)
+    focus_previous()
+    assert_eq(framed(v, &c), 3, "round to the last")
+end a_move_goes_on_and_back_and_round
+
+@test
+private each_move_before_a_frame_counts()
+    val v = three()
+    var c = recorder()
+
+    framed(v, &c)
+    focus_next()
+    focus_next()
+    assert_eq(framed(v, &c), 2)
+    focus_next()
+    focus_next()
+    focus_previous()
+    assert_eq(framed(v, &c), 3)
+    assert(!focus_owed())
+end each_move_before_a_frame_counts
+
+@test
+private moves_and_requests_keep_the_order_they_were_asked_in()
+    val v = three()
+    var c = recorder()
+
+    framed(v, &c)
+    focus(2)
+    focus_next()
+    assert_eq(framed(v, &c), 3, "from the view asked for")
+    focus_next()
+    focus(2)
+    assert_eq(framed(v, &c), 2, "a request after a move is the last word")
+    focus_none()
+    focus_next()
+    assert_eq(framed(v, &c), 1, "from nobody")
+    focus_next()
+    focus_none()
+    assert_eq(framed(v, &c), NOBODY)
+end moves_and_requests_keep_the_order_they_were_asked_in
+
+@test
+private a_tap_in_the_same_frame_drops_the_moves()
+    val v = three()
+    var c = recorder()
+
+    framed(v, &c)
+    focus_next()
+    c.point(100, 390, true)
+    assert_eq(framed(v, &c), NOBODY)
+    assert_eq(framed(v, &c), NOBODY, "dropped, not kept")
+end a_tap_in_the_same_frame_drops_the_moves
+
+// **Only a frame says where the keyboard can go**, so a move asked for before the first is made after it.
+@test
+private a_move_before_the_first_frame_waits_for_it()
+    val v = three()
+    var c = recorder()
+
+    focus(1)
+    focus_next()
+    apply_focus(&c, false)
+    render(v, &c, FORM)
+    assert_eq(c.focus(), 1, "the request needs no frame")
+    assert(focus_owed())
+    assert_eq(framed(v, &c), 2)
+end a_move_before_the_first_frame_waits_for_it
+
+private long_form(at: &Signal[int]) -> &View
+    var rows: Buf[&View] = buf()
+
+    for i in 1..20
+        rows.push(button(s"b$i", nothing, id = i))
+
+    scroll(column(rows.view()), at, 60)
+end long_form
+
+@test
+private a_move_finds_what_a_list_has_scrolled_away()
+    val at = signal(0)
+    val v = long_form(at)
+    var c = recorder()
+
+    framed(v, &c)
+
+    for i in 1..20
+        focus_next()
+        assert_eq(framed(v, &c), i, "in the frame that applies it")
+
+    assert(at.read() > 0, "and it was scrolled to")
+end a_move_finds_what_a_list_has_scrolled_away
+
+// ## The loop
+
+// What the tree and the hook of a run keep between them.
+private struct Run
+    frames: int
+    painted: int
+
+    // What the last frame painted with.
+    at: int
+    held: bool
+    texting: bool
+
+private a_run() -> &Run = Run(0, 0, NOBODY, false, false)
+
+// Notes, after the views above it have painted, who has the keyboard and whether a key holds button 1 down.
+private noting(t: &Run) -> &View = PointerReader((c, r) ->
+    t.painted += 1
+    t.at = c.focus()
+    t.held = c.keying() match
+        Some(k) -> k.pushes.holds(1)
+        None -> false
+)
+
+// `v` in a window, `step` called on each frame with its number until it says it is done.
+private play(v: &View, t: &Run, step: &Fn(int) -> bool, on_event: &Fn(Event) -> bool = e -> false)
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    run(app("focus", () -> column([v, noting(t)]), () -> 0u32, width = 200, height = 200, on_event = on_event,
+            on_frame = dt ->
+        t.frames += 1
+        t.texting = window().unwrap().text_input_active()
+        if step(t.frames) || t.frames > 200 then stop()
+    )).unwrap()
+end play
+
+private counts(n: &Signal[int]) -> &Fn() -> unit = () -> n.set(n.read() + 1)
+
+// **The first key of the run**, with none heard coming up before it.
+@test
+private a_held_key_presses_a_button_once()
+    val n = signal(0)
+    val t = a_run()
+
+    focus(1)
+    play(button("go", counts(n), id = 1), t, i ->
+        if i == 2 then push_event(enter_down())
+        if i > 2 && i < 8 then push_event(repeated(SCANCODE_RETURN, 0x0d))
+        if i == 9
+            assert_eq(n.read(), 1, "five of them were repeats")
+            push_event(enter_up())
+        if i == 11 then push_event(enter_down())
+        if i == 12 then push_event(enter_up())
+        i == 15
+    )
+
+    assert_eq(n.read(), 2)
+end a_held_key_presses_a_button_once
+
+@test
+private a_repeat_still_reaches_a_field()
+    val s = signal("four")
+    val t = a_run()
+
+    focus(1)
+    play(text_area(s, 1, 140, 2), t, i ->
+        if i == 2 then push_event(enter_down())
+        if i > 2 && i < 5 then push_event(repeated(SCANCODE_RETURN, 0x0d))
+        i == 8
+    )
+
+    assert_eq(s.read(), "\n\n\nfour")
+end a_repeat_still_reaches_a_field
+
+// The key and the text it makes, which is what a window that is typed into sends.
+@test
+private space_presses_a_button_once_and_lets_it_go()
+    val n = signal(0)
+    val t = a_run()
+    val s = cstring(" ")
+    val down = signal(false)
+    val after = signal(true)
+
+    focus(1)
+    play(button("go", counts(n), id = 1), t, i ->
+        if i == 2
+            push_event(space_down())
+            push_event(text_input_event(0, s.ptr))
+        if i == 5
+            down.set(t.held)
+            push_event(space_up())
+        if i == 8 then after.set(t.held)
+        i == 8
+    )
+
+    assert_eq(n.read(), 1)
+    assert(down.read(), "held down")
+    assert(!after.read(), "and let go")
+end space_presses_a_button_once_and_lets_it_go
+
+@test
+private a_button_is_let_go_when_the_window_loses_the_keyboard()
+    val t = a_run()
+    val down = signal(false)
+
+    focus(1)
+    play(button("go", nothing, id = 1), t, i ->
+        if i == 2 then push_event(enter_down())
+        if i == 5
+            down.set(t.held)
+            push_event(user_event_of(EVENT_WINDOW_FOCUS_LOST, 0))
+        i == 8
+    )
+
+    assert(down.read())
+    assert(!t.held)
+end a_button_is_let_go_when_the_window_loses_the_keyboard
+
+// **An application that takes every key-up has not kept the key down.**
+@test
+private a_key_up_the_application_took_still_lets_go()
+    val t = a_run()
+
+    focus(1)
+    play(button("go", nothing, id = 1), t, i ->
+        if i == 2 then push_event(enter_down())
+        if i == 5 then push_event(enter_up())
+        i == 8
+    , e -> e.kind() == EventKind.KeyUp)
+
+    assert(!t.held)
+end a_key_up_the_application_took_still_lets_go
+
+// Tab as the documentation of `focus_next` has it.
+private tabbing(e: Event) -> bool =
+    if e.kind() == EventKind.KeyDown && e.key_scancode() == SCANCODE_TAB
+        if (e.key_mod() & KMOD_SHIFT) != 0 then focus_previous() else focus_next()
+        true
+    else false
+
+// **Each key is for whoever had the keyboard when it was struck**, though all of them came in one batch.
+@test
+private tab_moves_between_fields_and_types_nothing()
+    val one = signal("")
+    val two = signal("")
+    val three = signal("")
+    val t = a_run()
+    val a = cstring("a")
+    val b = cstring("b")
+    val d = cstring("d")
+    val v = column([text_field(one, 1), text_area(two, 2), text_field(three, 3)])
+
+    focus(1)
+    play(v, t, i ->
+        if i == 2
+            for p in [a.ptr, b.ptr, d.ptr]
+                push_event(text_input_event(0, p))
+                push_event(key_down(SCANCODE_TAB, 9))
+                push_event(key_let_go(SCANCODE_TAB, 9))
+        i == 10
+    , tabbing)
+
+    assert_eq(one.read(), "a")
+    assert_eq(two.read(), "b", "no tab in the area")
+    assert_eq(three.read(), "d")
+    assert_eq(t.at, 1, "and round to the first")
+end tab_moves_between_fields_and_types_nothing
+
+@test
+private shift_and_tab_goes_back()
+    val t = a_run()
+
+    focus(3)
+    play(three(), t, i ->
+        if i == 2 then push_event(key_down(SCANCODE_TAB, 9, KMOD_SHIFT))
+        i == 5
+    , tabbing)
+
+    assert_eq(t.at, 2)
+end shift_and_tab_goes_back
+
+@test
+private a_move_asked_for_before_the_run_is_made()
+    val t = a_run()
+
+    focus_next()
+    focus_next()
+    play(three(), t, i -> i == 4)
+    assert_eq(t.at, 2)
+end a_move_asked_for_before_the_run_is_made
+
+// Moves the keyboard as it paints, in a frame nothing led to, and then asks for no more frames.
+private struct Mover
+    painted: int
+    at: int
+
+impl View for Mover
+    measure(&self, c: *Canvas, avail: Size) -> Size = Size(10, 1)
+
+    paint(&self, c: *Canvas, r: Rect)
+        self.painted += 1
+        self.at = c.focus()
+
+        if self.painted < 10 then redraw()
+        if self.painted == 10
+            for i in 0..<12
+                c.focus_next()
+end View
+
+// **A move that waits to hear from a scrolled list is owed a frame**, though the hook rests and no event comes.
+@test
+private a_move_that_waits_is_drawn_without_another_event()
+    val m: &Mover = Mover(0, NOBODY)
+    val at = signal(0)
+    val v = column([m, long_form(at)])
+
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    run(app("waits", () -> v, () -> 0u32, width = 200, height = 200, on_frame = dt ->
+        rest_for(0.5)
+        if dt >= 0.4 then stop()
+    )).unwrap()
+
+    assert_eq(m.at, 12, "in the frames before the window slept")
+    assert(at.read() > 0)
+end a_move_that_waits_is_drawn_without_another_event
+
+// ## A button is not typed into
+
+// TODO: un-ignore when syslui answers whether a control has the keyboard, and `takes_text` asks it.
+@test(ignore: "syslui does not say whether what has the keyboard is a control")
+private a_button_opens_no_keyboard_and_is_not_typed_into()
+    val t = a_run()
+    val said: &Heard = Heard(buf())
+
+    focus(1)
+    play(three(), t, i ->
+        if i % 4 == 0
+            said.of.push(t.texting)
+            said.of.push(typing())
+            focus_next()
+        i == 12
+    )
+
+    val v = said.of.view()
+
+    assert(!v[0] && !v[1], "the button")
+    assert(v[2] && v[3], "the field")
+    assert(!v[4] && !v[5], "the button after it")
+end a_button_opens_no_keyboard_and_is_not_typed_into
+
+private struct Heard
+    of: Buf[bool]
+
+// With no text made, the key itself is the Space.
+// TODO: un-ignore when syslui answers whether a control has the keyboard, and `takes_text` asks it.
+@test(ignore: "syslui does not say whether what has the keyboard is a control")
+private space_presses_a_button_with_no_text_made_of_it()
+    val n = signal(0)
+    val t = a_run()
+
+    focus(1)
+    play(button("go", counts(n), id = 1), t, i ->
+        if i == 3 then push_event(space_down())
+        if i > 3 && i < 7 then push_event(repeated(SCANCODE_SPACE, u32(' ')))
+        if i == 8 then push_event(space_up())
+        i == 11
+    )
+
+    assert_eq(n.read(), 1)
+    assert(!t.held)
+end space_presses_a_button_with_no_text_made_of_it

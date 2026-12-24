@@ -200,6 +200,34 @@ For syslUI 0.2.12's additions, which a terminal needs:
 - **The key keeps its own name where the layout cannot say**: a punctuation key of a non-Latin layout
   that SDL names by its US character, and a number row that types digits only with Shift.
 
+## Buttons and the rest from the keyboard
+
+syslUI lets the keyboard reach a button, a checkbox, a switch or a radio group that has an `id`. The driver
+does the window's part:
+
+- **A key coming up is told to the canvas**, as the key it was heard as going down, so a held Space or Enter
+  presses a button once while a field goes on getting its repeats. An `on_event` that takes a key-up does not
+  hide it, and a key it took going down never comes up.
+- **A window that loses the keyboard lets go of every key**, so no button stays pressed behind another window.
+- **A Space with no key behind it**, from an on-screen keyboard, is let go at once.
+
+**Tab is the program's to give a meaning to**, since an editor types it. `on_event` is not handed the canvas,
+so `focus_next()` and `focus_previous()` move the keyboard from there:
+
+```
+on_event = e ->
+    if e.kind() == EventKind.KeyDown && e.key_scancode() == SCANCODE_TAB
+        if (e.key_mod() & KMOD_SHIFT) != 0 then focus_previous() else focus_next()
+        true
+    else false
+```
+
+Answering `true` keeps the Tab from the view that would type it. Each call counts, in the order it was made
+with any `focus(id)`: `focus(3)` and then `focus_next()` ends on the view after 3, and `focus_next()` and then
+`focus(3)` on 3. **Keys typed quickly around a move go to the right view**: what was typed before it to the
+view that had the keyboard, what was typed after it to the next. Asked for before the first frame, a move
+waits until that has been drawn.
+
 ## What stays with the application
 
 - **The entry point** — `main`, or an `@export("SDL_main")`.
@@ -229,6 +257,7 @@ For syslUI 0.2.12's additions, which a terminal needs:
   next frame after its events, from `on_event`, `on_frame` or before `run`; the last request before a
   frame wins, and a tap in the same frame wins over it, being the person's latest act. An id no view
   claims holds the focus, as `Canvas.take_focus` does, so a view built with it a frame later has it.
+  `focus_next()` and `focus_previous()` move it from view to view: see the section above.
 - **Its own work, once a frame.** `on_frame` (since 0.2.1) is handed the frame's step in seconds —
   clamped, like the animations' — after the events and before the loop decides whether to rebuild,
   so a signal written there rebuilds the tree on the same frame. It is for a program that is not
@@ -458,6 +487,11 @@ raised over a viewport keeps its pixels with control on and off and the viewport
 snapshot pass never runs a viewport's `input`, so a press held across it is still held on the next frame.
 `typing()`, read from `on_event` as `/key` and `/click` arrive, is false before a field is clicked, true
 across keys once it is, false again after a press in empty space, and false before and after `run`.
+
+**The keyboard on buttons** is tested in three layers: the keys going down and coming up as events alone; the
+moves asked for by an application, on syslUI's recorder; and `run` on the dummy driver, where a held Enter
+presses once, a lost window lets go, a batch of letters and Tabs lands each letter in its own field, and a
+move that waits for a scrolled list is drawn though the window rests.
 
 ## Licence
 

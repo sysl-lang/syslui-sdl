@@ -7,6 +7,7 @@ import sh.sysl.sdl3.{Event, EventKind, HINT_MAC_OPTION_AS_ALT, get_hint, reset_h
                      SCANCODE_END, SCANCODE_RETURN, SCANCODE_TAB, SCANCODE_ESCAPE, SCANCODE_INSERT,
                      SCANCODE_PAGEUP, SCANCODE_PAGEDOWN, SCANCODE_F1, SCANCODE_F12, KMOD_NONE, KMOD_SHIFT}
 import sh.sysl.sdl3.c.get_key_from_scancode
+import sysl.buf.{Buf, buf}
 import sysl.unicode.is_alpha
 
 // SDL's keyboard, as syslUI's.
@@ -162,12 +163,22 @@ key_press(sc: i32, code: u32, mods: u16) -> Option[Press] = key_press_as(sc, cod
 // the key was already delivered as a chord, its text is not typed as well. **Only the very next event is
 // dropped**, because a chord can also open something that types later, as Cmd+Ctrl+Space opens the emoji
 // picker, and by then the key has come up or the batch has ended.
+//
+// **It remembers which keys are down and what each was heard as**, so that `released` names a key coming up
+// as it was named going down, whatever has happened to the modifiers since.
 private[ui_sdl] struct Typist
     // Whether the event before this one was a key delivered as a chord.
     named: bool
 
+    private held: Buf[Held] = buf()
+
     // What `e` says to a view, if anything; `meta` is whether the focused one asked for Alt as Meta.
-    hear(*self, e: Event, meta: bool) -> Option[Press]
+    //
+    // `pressing` is whether a control that is pressed rather than typed into has the keyboard, with SDL
+    // making no text. **Space is then heard from its key**, since no text will come to say it, and a repeat
+    // of a Space or Enter that was not heard going down is dropped: whoever took it had it, and what
+    // is left of it is not a press.
+    hear(*self, e: Event, meta: bool, pressing: bool = false) -> Option[Press]
         val echo = self.named
 
         self.named = false
@@ -177,7 +188,18 @@ private[ui_sdl] struct Typist
         if kind == EventKind.TextInput then return if echo then None else Some(typed(e.text()))
         if kind != EventKind.KeyDown then return None
 
-        val p = key_press_as(e.key_scancode(), e.key_code(), e.key_mod(), meta)
+        val sc = e.key_scancode()
+        val space = is_space(e.key_code(), e.key_mod())
+        val named = key_press_as(sc, e.key_code(), e.key_mod(), meta)
+        val p = if named.is_none() && space && pressing then Some(space_press(e.key_mod())) else named
+
+        if pressing && e.key_repeat() && !self.holds(sc) && (space || named.map(q -> q.key) == Some(Key.Enter))
+            return None
+
+        // **A Space whose text is still to come is down all the same**, and is let go of by its key.
+        p match
+            Some(q) -> self.hold(sc, q.key)
+            None -> if space then self.hold(sc, Key.Typed(" "))
 
         // Only a chord is `Typed` here: a mapped key keeps its name and text comes as text.
         self.named = p match
@@ -189,9 +211,65 @@ private[ui_sdl] struct Typist
         p
     end hear
 
+    // The keys `e` says have come up, each as `hear` named it. **A window that loses the keyboard, or goes
+    // to the background, lets go of all of them**, since it may not hear them come up.
+    //
+    // **A Space that came as text with no key down is up at once**: an on-screen keyboard or an input method
+    // sends one, and nothing will ever say that it was let go.
+    released(*self, e: Event) -> Buf[Key]
+        val kind = e.kind()
+        var up: Buf[Key] = buf()
+
+        if kind == EventKind.KeyUp
+            val sc = e.key_scancode()
+            var kept: Buf[Held] = buf()
+
+            for h in self.held.view()
+                if h.sc == sc then up.push(h.key) else kept.push(h)
+
+            self.held = kept
+        elif kind == EventKind.WindowFocusLost || kind == EventKind.WillEnterBackground ||
+             kind == EventKind.DidEnterBackground
+            for h in self.held.view()
+                up.push(h.key)
+
+            self.held = buf()
+        elif kind == EventKind.TextInput && e.text() == " " && !self.holds_space() then up.push(Key.Typed(" "))
+
+        up
+    end released
+
+    private hold(*self, sc: i32, k: Key)
+        if !self.holds(sc) then self.held.push(Held(sc, k))
+
+    private holds(*self, sc: i32) -> bool
+        for h in self.held.view()
+            if h.sc == sc then return true
+
+        false
+    end holds
+
+    private holds_space(*self) -> bool
+        for h in self.held.view()
+            if h.key == Key.Typed(" ") then return true
+
+        false
+    end holds_space
+
     // The batch is over, so no text still to come belongs to the last key.
     settle(*self) = self.named = false
 end Typist
+
+// A key that is down, and what it was heard as.
+private struct Held
+    sc: i32
+    key: Key
+
+// Whether a key makes a space by itself or with Shift, rather than a chord or a character of its own.
+private is_space(code: u32, mods: u16) -> bool =
+    code == u32(' ') && (mods & (KMOD_CTRL | KMOD_ALT | KMOD_GUI | KMOD_MODE)) == 0
+
+private space_press(mods: u16) -> Press = Press(Key.Typed(" "), modifiers_of(mods).shift, false, false, false)
 
 private[ui_sdl] typist() -> Typist = Typist(false)
 

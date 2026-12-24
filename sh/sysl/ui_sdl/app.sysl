@@ -7,7 +7,7 @@ import sh.sysl.sdl3.{BlendMode, PixelFormat, Renderer, ScaleMode, Surface, GpuDe
                      mod_state, error, clipboard_text, set_clipboard_text, set_hint, system_theme, INIT_VIDEO,
                      WINDOW_HIDDEN, WINDOW_HIGH_PIXEL_DENSITY, WINDOW_INPUT_FOCUS, WINDOW_RESIZABLE, Window}
 import sh.sysl.sdl3.control.{Control, Pass, Request, Routed, listen}
-import sysl.buf.Buf
+import sysl.buf.{Buf, buf}
 import sysl.slices.as_ptr
 
 // Skitter is a phone framework, so only an Android build has it (the manifest's `if = "android"`),
@@ -298,28 +298,77 @@ private var keyboard_taken: bool = false
 // on a field takes the keyboard there, a press on empty ground puts it away, and the request is
 // dropped either way.
 //
+// **The order with `focus_next` and `focus_previous` is the order they were asked in**: a move asked for
+// after this one starts from `id`, and one asked for before it is forgotten.
+//
 // **An id no view claims holds the focus all the same**, exactly as `Canvas.take_focus` does: whoever
 // had the keyboard loses it, `typing` answers `true`, and a view with that id painted in a later frame
 // has it. That is what makes the focus of a tab whose editor first appears a frame later land on it.
-focus(id: int) = focus_asked = Some(id)
+focus(id: int)
+    focus_asked = Some(id)
+    moves_asked = buf()
 
 // Put the keyboard away from application code: the next frame drops the focus, and the view that
 // had it is told through its `on_blur`. Recorded and applied as `focus` is, and the last of the two
 // before a frame wins.
-focus_none() = focus_asked = Some(NOBODY)
+focus_none() = focus(NOBODY)
 
-// The focus asked for since the last frame applied one, or nothing.
+// Give the keyboard to the next view that can have it: `Canvas.focus_next` for application code, which is
+// not handed the canvas. **This is how a program makes Tab move**, since neither the toolkit nor this driver
+// reads that key:
+//
+//     on_event = e ->
+//         if e.kind() == EventKind.KeyDown && e.key_scancode() == SCANCODE_TAB
+//             if (e.key_mod() & KMOD_SHIFT) != 0 then focus_previous() else focus_next()
+//             true
+//         else false
+//
+// Answering `true` keeps the Tab from whoever would type it. A program with an editor or a terminal, where
+// Tab is a character, answers `false` while that has the keyboard.
+//
+// **Recorded and applied as `focus` is, and each one counts**: two before a frame move twice, from
+// wherever a `focus` asked for before them left it. A tap in the same frame drops them. Asked before the
+// first frame, a move waits until that has been drawn, which is what says where the keyboard can go.
+focus_next() = moves_asked.push(1)
+
+// Give the keyboard to the view before, as `focus_next` does to the one after.
+focus_previous() = moves_asked.push(-1)
+
+// The focus asked for since the last frame applied one, or nothing; and the moves asked for since, in order,
+// 1 forwards and -1 back.
 private var focus_asked: Option[int] = None
+private var moves_asked: Buf[int] = buf()
 
-// Apply the pending focus request to `c`, once, unless a tap came this frame — the tap's own focus
-// stands. Called by `run` after a frame's events and before it draws.
-private[ui_sdl] apply_focus(c: *Canvas)
+// Whether application code has asked for the keyboard to move and it has not yet.
+private[ui_sdl] focus_owed() -> bool = focus_asked.is_some() || moves_asked.len() > 0
+
+// Apply the pending focus requests to `c`, once, unless a tap came this frame — the tap's own focus
+// stands. Called by `run` before it draws. With nothing `drawn` yet there is nothing to move among, so
+// the moves are kept.
+private[ui_sdl] apply_focus(c: *Canvas, drawn: bool = true)
+    val tapped = c.tap_count() != 0
+
     focus_asked match
-        Some(id) -> if c.tap_count() == 0 then c.take_focus(id)
+        Some(id) -> if !tapped then c.take_focus(id)
         None -> ()
 
     focus_asked = None
+
+    if !drawn && !tapped then return
+
+    val moves = moves_asked
+
+    moves_asked = buf()
+
+    if tapped then return
+
+    for by in moves.view()
+        if by > 0 then c.focus_next() else c.focus_previous()
 end apply_focus
+
+// Whether whoever has the keyboard is to be typed into: what asks for the on-screen keyboard and SDL's
+// text, and what `typing` answers.
+private[ui_sdl] takes_text(b: *Keyboard) -> bool = b.focus != NOBODY
 
 // ## The loop
 
@@ -473,6 +522,10 @@ run(a: &App) -> Result[unit, string]
     // What a field cuts and copies goes to every other program, and what it pastes is theirs.
     c.board.share_clipboard(() -> clipboard_text(), t -> copy_out(t))
 
+    // **Said before any key is down**, so that the canvas knows this loop reports them coming up and takes
+    // the repeats of the very first one held for what they are.
+    c.key_up(Key.Enter)
+
     // Before the first tree, so a window opened on a dark desktop is dark from its first frame.
     hear(appearance_of(system_theme()))
 
@@ -502,6 +555,15 @@ run(a: &App) -> Result[unit, string]
     var my = NO_POINTER
     var down = false
     var focused = NOBODY
+
+    // Whether SDL is making text of the keys, and for whom that was last settled.
+    var texting = false
+    var text_for = NOBODY
+
+    // Whether a frame has been drawn, and whether a focus request was left for the frame after the keys
+    // that came before it.
+    var drawn = false
+    var late = false
     var away = false
     var last = ticks_ns()
     var pointing = shapes()
@@ -554,7 +616,11 @@ run(a: &App) -> Result[unit, string]
 
         polled = false
 
-        loop
+        if late
+            apply_focus(&c, drawn)
+            late = false
+
+        while !late
             val next = if early.is_some() then early else poll_event()
 
             early = None
@@ -565,7 +631,22 @@ run(a: &App) -> Result[unit, string]
 
                     busy = true
 
-                    if (a.on_event)(e) then continue
+                    val asked = focus_owed()
+                    val taken = (a.on_event)(e)
+
+                    // **A key typed before the one that moves the keyboard is for whoever had it then**, so
+                    // it is drawn with that focus and the move is the next frame's, as is the rest of
+                    // the batch.
+                    late = !asked && focus_owed() && c.keys().len > 0
+
+                    // **Whether or not the application took it**: a key that came up is up.
+                    val up = typing_in.released(e)
+
+                    if taken
+                        for k in up.view()
+                            c.key_up(k)
+
+                        continue
 
                     val kind = e.kind()
 
@@ -574,9 +655,16 @@ run(a: &App) -> Result[unit, string]
                     // **Typed text arrives already composed**, which is why a field takes a run of
                     // text rather than a character. Every event goes by, because which one follows a
                     // chord is part of what is being heard.
-                    typing_in.hear(e, c.board.metas()) match
-                        Some(p) -> c.key(p)
+                    typing_in.hear(e, c.board.metas(), c.focus() != NOBODY && !texting) match
+                        Some(p) ->
+                            // And a key after a move is for whoever it moved to, before the next move.
+                            if !late && focus_owed() then apply_focus(&c, drawn)
+
+                            c.key(p)
                         None -> ()
+
+                    for k in up.view()
+                        c.key_up(k)
 
                     if kind == EventKind.Quit then stopped = true
 
@@ -605,7 +693,7 @@ run(a: &App) -> Result[unit, string]
                         c.spin(dx, dy)
                 None -> break
 
-        typing_in.settle()
+        if !late then typing_in.settle()
 
         // **Nothing is drawn while the application is away**, and the application's own frame work
         // stops with it. On Android this costs nothing to say: under SDL's default
@@ -622,16 +710,9 @@ run(a: &App) -> Result[unit, string]
 
         // **After the events**, so a request a key handler made in this batch is this frame's, and
         // a tap in the same batch is seen and wins.
-        apply_focus(&c)
+        if !late then apply_focus(&c, drawn)
 
-        // **The on-screen keyboard is asked for and dismissed by focus**, which is the one place a
-        // phone needs the toolkit to answer a question rather than the other way round. On a desktop
-        // both calls are harmless, and `start_text_input` is needed there anyway or SDL sends no
-        // typed text at all.
-        if c.focus() != focused
-            focused = c.focus()
-
-            if focused == NOBODY then window.stop_text_input() else window.start_text_input()
+        focused = c.focus()
 
         val now = ticks_ns()
         val (dt, stale) = advance(now - last, a.on_frame, seen, rested)
@@ -682,7 +763,19 @@ run(a: &App) -> Result[unit, string]
 
         // **After `render` too**, which is where a tap focuses a field or blurs it, so the next batch
         // of events is asked about the focus the user is looking at.
-        keyboard_taken = c.focus() != NOBODY
+        keyboard_taken = takes_text(&c.board)
+        drawn = true
+
+        // **The on-screen keyboard is asked for and dismissed by focus**, which is the one place a
+        // phone needs the toolkit to answer a question rather than the other way round. On a desktop
+        // both calls are harmless, and `start_text_input` is needed there anyway or SDL sends no
+        // typed text at all. After `render` as well, before any event of the next frame.
+        if c.focus() != text_for || keyboard_taken != texting
+            text_for = c.focus()
+            texting = keyboard_taken
+
+            if texting then window.start_text_input() else window.stop_text_input()
+
         option.follow(c.board.metas())
 
         // **After `render`, which settled the frame's answer**: the shape the views asked for under
@@ -713,7 +806,7 @@ run(a: &App) -> Result[unit, string]
         // **What this frame left behind**: a write made while painting, focus a tap moved, a request
         // recorded for the next frame, a button held, since a view may act on that with the pointer
         // standing still, and a command under way on the socket.
-        if writes() != seen || c.focus() != focused || focus_asked.is_some() || shot_to != "" || down ||
+        if writes() != seen || c.focus() != focused || focus_owed() || shot_to != "" || down ||
            c.held(PointerButton.Secondary) || c.held(PointerButton.Middle) ||
            control.map(ctl -> ctl.active()).unwrap_or(false)
             busy = true
