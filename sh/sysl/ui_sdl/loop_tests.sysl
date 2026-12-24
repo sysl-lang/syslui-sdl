@@ -1,0 +1,412 @@
+module sh.sysl.ui_sdl
+@tests
+
+// What the loop owes the application: a build for every write, wherever in a frame it was made, and none
+// that nothing asked for; and the whole of the frame a `stop` was called in. `run` itself, on SDL's dummy
+// video driver.
+
+import sh.sysl.ui.*
+import sh.sysl.sdl3.{Event, EventKind, HINT_VIDEO_DRIVER, push_event, set_hint, user_event, user_event_of}
+import sh.sysl.sdl3.control.{Request, Respond, Routed}
+import sysl.fs.{exists, make_temp_dir, remove_dir_all}
+import sysl.net.{unix, unix_connect}
+import sysl.path.join
+import sysl.process.pid
+import sysl.sync.Atomic
+import sysl.threads.spawn
+import sysl.time.{millis, sleep}
+
+// What a run did: how often the tree was built, the hook called and the picture painted, and how often the
+// loop slept a whole `NAP`. `noted` is the test's own.
+private struct Ran
+    builds: int
+    frames: int
+    painted: int
+    slept: int
+    noted: int
+
+private ran() -> &Ran = Ran(0, 0, 0, 0, 0)
+
+// How long the hook lets the loop sleep, in seconds. **More than the quarter second a frame's step is held
+// to**, so that a hook handed this much has slept and not only been slow.
+private const NAP: real = 0.3
+
+// A view that counts its paintings, and does `act` with the count at each.
+private struct Painted
+    t: &Ran
+    act: &Fn(int) -> unit
+
+impl View for Painted
+    measure(&self, c: *Canvas, avail: Size) -> Size = avail
+
+    paint(&self, c: *Canvas, r: Rect)
+        self.t.painted += 1
+        (self.act)(self.t.painted)
+
+// An application that rests, run until it stops itself or the loop has slept twice. `building` is handed
+// the number of the build, `step` that of the frame and `painting` that of the painting, all from 1.
+//
+// **The first build is made before the first frame, which builds again**, so an application that never
+// writes is built twice.
+private play(t: &Ran, building: &Fn(int) -> &View = n -> spacer(), step: &Fn(int) -> unit = n -> (),
+             painting: &Fn(int) -> unit = n -> (), on_event: &Fn(Event) -> bool = e -> false)
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    run(app("loop", () ->
+        t.builds += 1
+        column([building(t.builds), Painted(t, painting)])
+    , () -> 0u32, width = 120, height = 80, on_event = on_event, on_frame = dt ->
+        t.frames += 1
+        if dt >= NAP then t.slept += 1
+        rest_for(NAP)
+        step(t.frames)
+        if t.slept == 2 || t.frames > 100 then stop()
+    )).unwrap()
+end play
+
+// ## A build for every write
+
+@test
+private an_application_that_writes_nothing_is_built_no_more()
+    val t = ran()
+
+    play(t)
+    assert_eq(t.builds, 2)
+    assert_eq(t.slept, 2, "and rests")
+
+// **The window does not rest on a write made during a build**: each of these is the next frame's build.
+@test
+private an_invalidate_in_every_build_builds_every_frame()
+    val t = ran()
+
+    play(t, building = n ->
+        if n == 5 then stop()
+        invalidate()
+        spacer()
+    )
+
+    assert_eq(t.builds, 5)
+    assert_eq(t.painted, 4, "every frame's build is drawn, the last one's too")
+    assert_eq(t.slept, 0, "with no sleep on the way")
+end an_invalidate_in_every_build_builds_every_frame
+
+// A tree that writes until its state has settled is built once from the settled state, and then left alone.
+@test
+private a_signal_written_in_a_build_is_built_from()
+    val t = ran()
+    val n = signal(0)
+
+    play(t, building = b ->
+        t.noted = n.read()
+        if n.read() < 4 then n.set(n.read() + 1)
+        spacer()
+    )
+
+    assert_eq(t.noted, 4,"the last build saw the last write")
+    assert_eq(t.builds, 5, "one build to a write and the first")
+    assert_eq(t.slept, 2, "and rests")
+end a_signal_written_in_a_build_is_built_from
+
+// Several writes in one build are one build more.
+@test
+private writes_in_one_build_are_one_more_build()
+    val t = ran()
+
+    play(t, building = b ->
+        if b == 2
+            invalidate()
+            invalidate()
+            signal(0).set(1)
+        spacer()
+    )
+
+    assert_eq(t.builds, 3)
+end writes_in_one_build_are_one_more_build
+
+@test
+private a_write_while_painting_is_one_more_build()
+    val t = ran()
+
+    play(t, painting = p -> if p == 2 then invalidate())
+    assert_eq(t.builds, 3)
+    assert_eq(t.slept, 2)
+
+@test
+private a_write_in_the_hook_is_one_more_build()
+    val t = ran()
+
+    play(t, building = b ->
+        if b == 3 then t.noted = t.frames
+        spacer()
+    , step = f -> if f == 3 then invalidate())
+
+    assert_eq(t.builds, 3)
+    assert_eq(t.noted, 3, "in the frame that wrote")
+end a_write_in_the_hook_is_one_more_build
+
+@test
+private a_write_in_an_event_handler_is_one_more_build()
+    val t = ran()
+
+    play(t, step = f -> if f == 2 then push_event(user_event(1)), on_event = e ->
+        if e.kind() == EventKind.User
+            invalidate()
+            invalidate()
+        false
+    )
+
+    assert_eq(t.builds, 3)
+    assert_eq(t.slept, 2)
+end a_write_in_an_event_handler_is_one_more_build
+
+// Writes in the handler, the hook, the build and the painting of one frame: the first two are that frame's
+// build, and the others the next one's.
+@test
+private writes_all_through_a_frame_are_two_builds()
+    val t = ran()
+
+    play(t, building = b ->
+        if t.noted > 0 && t.frames == t.noted then invalidate()
+        spacer()
+    , step = f ->
+        if f == 2 then push_event(user_event(1))
+        if f == t.noted then invalidate()
+    , painting = p -> if t.frames == t.noted then invalidate(), on_event = e ->
+        if e.kind() == EventKind.User
+            t.noted = t.frames + 1
+            invalidate()
+        false
+    )
+
+    assert(t.noted > 0, "the event arrived")
+    assert_eq(t.builds, 4)
+    assert_eq(t.slept, 2)
+end writes_all_through_a_frame_are_two_builds
+
+// **A focus asked for during a build is a frame's and not a build's**: the next one applies it.
+@test
+private a_focus_asked_for_in_a_build_is_applied_with_no_build()
+    val t = ran()
+    val text = signal("")
+
+    play(t, building = b ->
+        if b == 2 then focus(1)
+        text_field(text, 1, 100)
+    , step = f -> if typing() then t.noted = 1)
+
+    assert_eq(t.noted, 1, "the field has the keyboard")
+    assert_eq(t.builds, 2)
+    assert_eq(t.slept, 2)
+end a_focus_asked_for_in_a_build_is_applied_with_no_build
+
+// A move among the views asked for in the very first build waits for the frame that says what there is to
+// move among, and is not lost.
+@test
+private a_focus_move_asked_for_in_the_first_build_is_kept()
+    val t = ran()
+    val text = signal("")
+
+    play(t, building = b ->
+        if b == 1 then focus_next()
+        text_field(text, 1, 100)
+    , step = f -> if typing() then t.noted = 1)
+
+    assert_eq(t.noted, 1, "the field has the keyboard")
+    assert_eq(t.builds, 2)
+end a_focus_move_asked_for_in_the_first_build_is_kept
+
+// ## The frame a stop is called in
+
+// Run `go` with the name of a PNG to be written, and say whether it was.
+private writes_a_shot(go: &Fn(string) -> unit) -> bool
+    val dir = make_temp_dir("syslui-loop-").unwrap()
+    val file = join(dir, "stop.png")
+
+    go(file)
+
+    val written = exists(file)
+
+    remove_dir_all(dir).unwrap()
+    written
+end writes_a_shot
+
+// **The first build is before the first frame**, and a stop in it is a stop in that frame: the tree it is
+// building is drawn.
+@test
+private a_stop_in_the_first_build_ends_after_the_first_frame()
+    val t = ran()
+
+    assert(writes_a_shot(file -> play(t, building = b ->
+        if b == 1
+            save_frame(file)
+            stop()
+        spacer()
+    )), "the shot was written")
+
+    assert_eq(t.painted, 1)
+    assert_eq(t.frames, 1)
+end a_stop_in_the_first_build_ends_after_the_first_frame
+
+@test
+private a_stop_in_a_later_build_ends_after_its_frame()
+    val t = ran()
+
+    assert(writes_a_shot(file -> play(t, building = b ->
+        if b == 3
+            save_frame(file)
+            stop()
+        spacer()
+    , step = f -> if f == 4 then invalidate())), "the shot was written")
+
+    assert_eq(t.painted, 4)
+    assert_eq(t.frames, 4)
+end a_stop_in_a_later_build_ends_after_its_frame
+
+// A write outstanding when the loop is stopped is no reason to go on.
+@test
+private a_stop_with_a_write_outstanding_ends_all_the_same()
+    val t = ran()
+
+    play(t, building = b ->
+        stop()
+        invalidate()
+        spacer()
+    , painting = p -> invalidate())
+
+    assert_eq(t.painted, 1)
+end a_stop_with_a_write_outstanding_ends_all_the_same
+
+@test
+private a_stop_in_the_hook_ends_after_its_frame()
+    val t = ran()
+
+    assert(writes_a_shot(file -> play(t, step = f ->
+        if f == 3
+            save_frame(file)
+            stop()
+    )), "the shot was written")
+
+    assert_eq(t.painted, 3)
+end a_stop_in_the_hook_ends_after_its_frame
+
+@test
+private a_stop_while_painting_ends_after_its_frame()
+    val t = ran()
+
+    assert(writes_a_shot(file -> play(t, painting = p ->
+        if p == 3
+            save_frame(file)
+            stop()
+    )), "the shot was written")
+
+    assert_eq(t.painted, 3)
+    assert_eq(t.frames, 3)
+end a_stop_while_painting_ends_after_its_frame
+
+@test
+private a_stop_in_an_event_handler_ends_after_its_frame()
+    val t = ran()
+
+    assert(writes_a_shot(file -> play(t, step = f -> if f == 2 then push_event(user_event(1)), on_event = e ->
+        if e.kind() == EventKind.User
+            t.noted = t.painted
+            save_frame(file)
+            stop()
+        false
+    )), "the shot was written")
+
+    assert(t.noted > 0, "the event arrived")
+    assert_eq(t.painted, t.noted + 1)
+end a_stop_in_an_event_handler_ends_after_its_frame
+
+@test
+private a_window_closed_ends_after_its_frame()
+    val t = ran()
+
+    assert(writes_a_shot(file -> play(t, step = f ->
+        if f == 2 then push_event(user_event_of(EventKind.Quit.code(), 0))
+    , on_event = e ->
+        if e.kind() == EventKind.Quit
+            t.noted = t.painted
+            save_frame(file)
+        false
+    )), "the shot was written")
+
+    assert(t.noted > 0, "the event arrived")
+    assert_eq(t.painted, t.noted + 1)
+end a_window_closed_ends_after_its_frame
+
+// A stop before there is a run stops nothing.
+@test
+private a_stop_before_the_run_is_forgotten()
+    val t = ran()
+
+    stop()
+    play(t)
+    assert_eq(t.slept, 2)
+
+// ### With the window asleep
+
+// Set by the thread as it stops the loop.
+private var stopping: Atomic[int] = Atomic(0)
+
+private stop_asleep(flag: *Atomic[int]) -> unit
+    while !looping()
+        sleep(millis(1))
+
+    sleep(millis(500))
+    flag.store(1)
+    stop()
+end stop_asleep
+
+// **Between two frames there is none to finish**, so the window closes at once.
+@test
+private a_stop_in_the_sleep_draws_nothing_more()
+    val after = signal(0)
+
+    stopping.store(0)
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    assert(spawn(&stop_asleep, &stopping).is_some())
+    run(app("loop", () -> spacer(), () -> 0u32, width = 120, height = 80, on_frame = dt ->
+        rest()
+        if stopping.load() == 1 then after.set(after.read() + 1)
+    )).unwrap()
+
+    assert_eq(stopping.load(), 1)
+    assert_eq(after.read(), 0)
+end a_stop_in_the_sleep_draws_nothing_more
+
+// A client of the socket, asking for `/finish` of a window asleep. The socket is named by the number it is
+// handed.
+private ask_to_finish(n: *Atomic[int]) -> unit
+    while !looping()
+        sleep(millis(1))
+
+    sleep(millis(500))
+
+    val s = unix_connect(unix(s"/tmp/syslui-loop-${n.load()}.sock").unwrap()).unwrap()
+    var into = [0u8; 256]
+
+    s.send_all("GET /finish HTTP/1.1\r\nHost: app\r\n\r\n".bytes).unwrap()
+    _ = s.recv(into[..])
+end ask_to_finish
+
+private var finish_at: Atomic[int] = Atomic(0)
+
+// **A route is answered while the window sleeps**, and the shot it asks for is owed a frame though it stops
+// the loop as well.
+@test
+private a_shot_asked_for_in_the_sleep_is_written_before_the_end()
+    val n = int(pid())
+
+    finish_at.store(n)
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    assert(writes_a_shot(file ->
+        assert(spawn(&ask_to_finish, &finish_at).is_some())
+        run(app("loop", () -> spacer(), () -> 0u32, width = 120, height = 80,
+                control = s"/tmp/syslui-loop-$n.sock", routes = req ->
+            save_frame(file)
+            stop()
+            Respond(sh.sysl.sdl3.control.json(200, "{}\n"))
+        )).unwrap()
+    ), "the shot was written")
+end a_shot_asked_for_in_the_sleep_is_written_before_the_end

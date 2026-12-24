@@ -60,6 +60,10 @@ private[ui_sdl] window_flags() -> u64 = WINDOW_RESIZABLE
 // **The tree is a function rather than a value** because it is rebuilt whenever anything has been
 // written — that is what a rebuild *is*, a function of the application's state — and the loop cannot
 // know which signals were read.
+//
+// **A write made while the tree is being built is the next frame's build**, like one made while painting,
+// and the window does not rest before it. So a tree function that writes every time it is called is called
+// for every frame.
 struct App
     title: string
 
@@ -174,8 +178,13 @@ app(title: string, tree: &Fn() -> &View, ground: &Fn() -> u32, width: int = 900,
 // every desktop program here wants. A second window would want this to be a field.
 var stopped: bool = false
 
-// End the frame loop. An application calls this from a button, a shortcut or a menu. It wakes a loop
-// that is asleep, so the window closes at once, and it may be called from any thread once `run` has been.
+// End the frame loop after the frame it is in. An application calls this from a button, a shortcut or a
+// menu. It may be called from any thread once `run` has been; a call before that is forgotten.
+//
+// **That frame is finished first**: drawn, shown, and written to its file if `save_frame` asked for it,
+// whether the call came from `on_event`, `on_frame`, the function that builds the tree or a view being
+// painted. A loop that is asleep is in no frame, so it is woken and the window closes at once, unless a
+// `save_frame` is still owed one.
 stop()
     stopped = true
     wake()
@@ -532,7 +541,13 @@ run(a: &App) -> Result[unit, string]
     // Before the first tree, so a window opened on a dark desktop is dark from its first frame.
     hear(appearance_of(system_theme()))
 
+    // **A stop in the first build is a stop in the first frame**, which that build is for, so the frame is
+    // still made. One that came before, from another thread while the window was opening, had no frame.
+    val opening = !stopped
     var tree = (a.tree)()
+
+    // Whether a frame is still to be made though the loop has been stopped.
+    var owed = opening && stopped
 
     // **The socket is opened only when one was named**, so an application without it listens on
     // nothing. The route is held in a local for the whole run rather than written inline, so the
@@ -581,7 +596,9 @@ run(a: &App) -> Result[unit, string]
 
     prepare_wake()
 
-    while !stopped
+    while !stopped || owed
+        owed = false
+
         // Whether something led to this frame, or it leaves something for the next to show.
         var busy = false
         val (pw, ph) = window.size_in_pixels()
@@ -726,8 +743,10 @@ run(a: &App) -> Result[unit, string]
         watch_again()
 
         if stale
-            tree = (a.tree)()
+            // **Counted before the build**, so that a write the build itself makes is still to be seen, and
+            // the next frame builds from it.
             seen = writes()
+            tree = (a.tree)()
             busy = true
 
         c.point(mx, my, down)
@@ -806,9 +825,9 @@ run(a: &App) -> Result[unit, string]
                 take_shot(renderer)
                 renderer.present()
 
-        // **What this frame left behind**: a write made while painting, focus a tap moved, a request
-        // recorded for the next frame, a button held, since a view may act on that with the pointer
-        // standing still, and a command under way on the socket.
+        // **What this frame left behind**: a write made while building or painting, focus a tap moved, a
+        // request recorded for the next frame, a button held, since a view may act on that with the
+        // pointer standing still, and a command under way on the socket.
         if writes() != seen || c.focus() != focused || focus_owed() || shot_to != "" || down ||
            c.held(PointerButton.Secondary) || c.held(PointerButton.Middle) ||
            control.map(ctl -> ctl.active()).unwrap_or(false)
@@ -836,6 +855,9 @@ run(a: &App) -> Result[unit, string]
             )
 
             rested = ticks_ns() - slept_from
+
+        // A route of the control socket, answered in the sleep, may ask for a shot and stop the loop too.
+        owed = shot_to != ""
 
     // The viewports outlive this call and what they show dies with the renderer.
     stage match

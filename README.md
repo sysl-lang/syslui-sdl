@@ -310,8 +310,13 @@ tooltip about to appear. These calls are for the rest:
 |---|---|
 | `wake()` | from any thread: `on_frame` runs and a frame is drawn. Never lost, wherever the loop is |
 | `watch(fd)`, `unwatch(fd)` | wake whenever a descriptor has something to read, a terminal's `Pty.fd()` say. `on_frame` reads it; one left unread, or at its end, is asked about again every frame, so `unwatch` it before closing it |
-| `stop()` | from any thread once `run` has been called: the loop ends, asleep or not |
+| `stop()` | from any thread once `run` has been called: the loop ends after the frame it is in, which is drawn and written to its file if `save_frame` asked; asleep, it ends at once |
 | `redraw()` | on the loop's thread: one more frame, for a view that draws from a clock or from state no signal holds |
+
+**The tree is built again on the frame after a write**, a signal's `set` or an `invalidate()`, wherever it
+was made, and the window does not rest with one outstanding. A write in `on_event` or `on_frame` is seen by
+the same frame's build; one made while the tree is being built or painted is the next frame's. So a tree
+function that writes every time it is called is called for every frame.
 
 After a sleep `on_frame` is handed the whole time that passed, while an animation starting then has had
 only its own frame. A `viewport` keeps the window drawing while it is on screen unless it is made with
@@ -494,6 +499,11 @@ across keys once it is, false again after a press in empty space, and false befo
 moves asked for by an application, on syslUI's recorder; and `run` on the dummy driver, where a held Enter
 presses once, a lost window lets go, a batch of letters and Tabs lands each letter in its own field, and a
 move that waits for a scrolled list is drawn though the window rests.
+
+**What the loop owes the application** is tested through `run` on the dummy driver by counting: one more build
+for a write in an event handler, in `on_frame`, in the build or while painting, and none for an application
+that writes nothing; and a `save_frame` followed by `stop()` from each of those places, whose frame is painted
+once and written.
 
 ## Licence
 
