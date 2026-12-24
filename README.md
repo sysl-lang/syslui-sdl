@@ -209,6 +209,8 @@ does the window's part:
   presses a button once while a field goes on getting its repeats. An `on_event` that takes a key-up does not
   hide it, and a key it took going down never comes up.
 - **A window that loses the keyboard lets go of every key**, so no button stays pressed behind another window.
+- **A focused button opens no on-screen keyboard and no input method**, and `typing()` is false for it, as for
+  a slider. A view of the program's own that takes the keyboard is taken to be typed into.
 - **A Space with no key behind it**, from an on-screen keyboard, is let go at once.
 
 **Tab is the program's to give a meaning to**, since an editor types it. `on_event` is not handed the canvas,

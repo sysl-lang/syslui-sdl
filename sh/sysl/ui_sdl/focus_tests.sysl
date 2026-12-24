@@ -506,8 +506,7 @@ end a_move_that_waits_is_drawn_without_another_event
 
 // ## A button is not typed into
 
-// TODO: un-ignore when syslui answers whether a control has the keyboard, and `takes_text` asks it.
-@test(ignore: "syslui does not say whether what has the keyboard is a control")
+@test
 private a_button_opens_no_keyboard_and_is_not_typed_into()
     val t = a_run()
     val said: &Heard = Heard(buf())
@@ -532,8 +531,7 @@ private struct Heard
     of: Buf[bool]
 
 // With no text made, the key itself is the Space.
-// TODO: un-ignore when syslui answers whether a control has the keyboard, and `takes_text` asks it.
-@test(ignore: "syslui does not say whether what has the keyboard is a control")
+@test
 private space_presses_a_button_with_no_text_made_of_it()
     val n = signal(0)
     val t = a_run()

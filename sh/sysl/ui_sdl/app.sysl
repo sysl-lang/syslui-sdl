@@ -270,8 +270,10 @@ private[ui_sdl] hear(next: Appearance)
 
 // ## The keyboard
 
-// Whether a view has the keyboard: true while a text field is focused, so that a key reaching
-// `on_event` is about to be typed into it.
+// Whether what has the keyboard is typed into: true while a text field is focused, so that a key reaching
+// `on_event` is about to be typed into it, and false while a button, a checkbox or a slider is. **Space, Enter
+// and the arrows may still be that control's**, so an application with a shortcut on one of them leaves it
+// alone while a control might have the keyboard.
 //
 // **An application whose shortcuts are plain keys asks this before acting on one**, and answers
 // `false` while it is true, so the key goes on to the field:
@@ -367,8 +369,9 @@ private[ui_sdl] apply_focus(c: *Canvas, drawn: bool = true)
 end apply_focus
 
 // Whether whoever has the keyboard is to be typed into: what asks for the on-screen keyboard and SDL's
-// text, and what `typing` answers.
-private[ui_sdl] takes_text(b: *Keyboard) -> bool = b.focus != NOBODY
+// text, and what `typing` answers. **A view the toolkit does not know, a terminal of the application's own, is
+// taken to be typed into**, and so is an id no view has claimed yet.
+private[ui_sdl] takes_text(b: *Keyboard) -> bool = b.focus != NOBODY && !b.on_control()
 
 // ## The loop
 
