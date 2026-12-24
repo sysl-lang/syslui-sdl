@@ -454,39 +454,54 @@ private a_move_asked_for_before_the_run_is_made()
     assert_eq(t.at, 2)
 end a_move_asked_for_before_the_run_is_made
 
-// Moves the keyboard as it paints, in a frame nothing led to, and then asks for no more frames.
+// Moves the keyboard on by one every tenth frame, asking for each frame itself, until a move has to wait.
+// **That frame asks for nothing, changes nothing and follows quiet ones**, so only the move owes another.
 private struct Mover
     painted: int
     at: int
+    waited: bool
 
 impl View for Mover
     measure(&self, c: *Canvas, avail: Size) -> Size = Size(10, 1)
 
     paint(&self, c: *Canvas, r: Rect)
+        // The whole tree being asked where the keyboard can go is no frame.
+        if c.survey().is_some() then return
+
         self.painted += 1
         self.at = c.focus()
 
-        if self.painted < 10 then redraw()
-        if self.painted == 10
-            for i in 0..<12
-                c.focus_next()
+        if self.waited then return
+
+        if self.painted % 10 == 0
+            c.focus_next()
+            self.waited = c.focus() == self.at
+
+        if !self.waited then redraw()
 end View
 
 // **A move that waits to hear from a scrolled list is owed a frame**, though the hook rests and no event comes.
 @test
 private a_move_that_waits_is_drawn_without_another_event()
-    val m: &Mover = Mover(0, NOBODY)
+    val m: &Mover = Mover(0, NOBODY, false)
     val at = signal(0)
     val v = column([m, long_form(at)])
+    val left = signal(NOBODY)
+    val slept = signal(-1.0)
 
     set_hint(HINT_VIDEO_DRIVER, "dummy")
     run(app("waits", () -> v, () -> 0u32, width = 200, height = 200, on_frame = dt ->
-        rest_for(0.5)
-        if dt >= 0.4 then stop()
+        rest_for(1.0)
+
+        if m.waited && left.read() == NOBODY
+            left.set(m.at)
+            slept.set(dt)
+        elif left.read() != NOBODY then stop()
     )).unwrap()
 
-    assert_eq(m.at, 12, "in the frames before the window slept")
-    assert(at.read() > 0)
+    assert(slept.read() >= 0.0 && slept.read() < 0.5, s"${slept.read()} seconds to the next frame")
+    assert_eq(m.at, left.read() + 1, "and the move was made in it")
+    assert(at.read() > 0, "with the list scrolled to it")
 end a_move_that_waits_is_drawn_without_another_event
 
 // ## A button is not typed into
