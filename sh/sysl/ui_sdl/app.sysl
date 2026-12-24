@@ -295,6 +295,18 @@ private[ui_sdl] hear(next: Appearance)
 typing() -> bool = keyboard_taken
 private var keyboard_taken: bool = false
 
+// The id of the view that has the keyboard, a control as well as a text field, or `NOBODY`, which is 0,
+// for none:
+//
+//     val on_event = e -> e.kind() == EventKind.KeyDown && focused() == LIST && move_in_list(e)
+//
+// **It is the focus the last frame was drawn with**, exactly as `typing` is, so what `focus`,
+// `focus_none`, `focus_next` or a tap asked for is answered once a frame has applied it. An id given to
+// `focus` that no view has claimed is answered all the same. Before `run` has started, and after it
+// returns, it answers `NOBODY`.
+focused() -> int = keyboard_at
+private var keyboard_at: int = NOBODY
+
 // Give the keyboard to the view whose id is `id`, from application code rather than from a tap: a
 // find field after Cmd F, the editor of a tab just opened. An `on_event` that sees Cmd F calls
 // `focus(FIND)`, where `FIND` is the id the find field was built with.
@@ -459,8 +471,13 @@ end lifecycle
 //
 // **A trackpad's deltas are fractions of a step and pass through as fractions**, never rounded to
 // whole lines: the canvas adds them up, so a slow glide moves the content a point at a time rather
-// than not at all. A notched wheel reports whole steps, and a step is `WHEEL_STEP` points.
-private[ui_sdl] wheel_points(x: f32, y: f32) -> (real, real) =
+// than not at all. A notched wheel reports whole steps, and a step is `WHEEL_STEP` points, which is 40.
+//
+// **Public for a program that reads the wheel itself**, from `on_event` or in a loop of its own, so that
+// what it moves goes as far for a turn as a list does:
+//
+//     val (dx, dy) = wheel_points(e.wheel_x(), e.wheel_y())
+wheel_points(x: f32, y: f32) -> (real, real) =
     (-real(x) * WHEEL_STEP, real(y) * WHEEL_STEP)
 
 // One notch of a wheel, in points: two and a half rows of sixteen-point text, about what a desktop
@@ -786,6 +803,7 @@ run(a: &App) -> Result[unit, string]
         // **After `render` too**, which is where a tap focuses a field or blurs it, so the next batch
         // of events is asked about the focus the user is looking at.
         keyboard_taken = takes_text(&c.board)
+        keyboard_at = c.focus()
         drawn = true
 
         // **The on-screen keyboard is asked for and dismissed by focus**, which is the one place a
@@ -869,6 +887,7 @@ run(a: &App) -> Result[unit, string]
 
     live = None
     keyboard_taken = false
+    keyboard_at = NOBODY
     option.follow(false)
 
     control match

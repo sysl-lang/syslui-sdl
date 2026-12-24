@@ -5,7 +5,7 @@ one driver, for a desktop and for a phone.**
 
 ```
 dependencies {
-  syslui-sdl { git = "github.com/sysl-lang/syslui-sdl", version = "0.3.2" }
+  syslui-sdl { git = "github.com/sysl-lang/syslui-sdl", version = "0.3.3" }
 }
 ```
 
@@ -246,13 +246,17 @@ waits until that has been drawn.
   to do**: the driver gives syslUI the system clipboard, so a field copies to and pastes from every other
   program, and an `on_event` that takes those keys while `typing()` is true takes them from the field.
   The wheel is the driver's since 0.2.2, because it scrolls a list; a program wanting it for something
-  else answers `true` to it here. **A shortcut that
+  else answers `true` to it here, and has `wheel_points(e.wheel_x(), e.wheel_y())` (public since 0.3.3) for
+  how far the driver would have moved a list, in points. **A shortcut that
   is a plain key asks `typing()` first** (since 0.2.32): it is true while a text field has the keyboard,
   the focus the last frame was drawn with, so `r` typed into a field is not also the program's `r`:
 
   ```
   val on_event = e -> e.kind() == EventKind.KeyDown && !typing() && shortcut(e)
   ```
+
+  **One that belongs to a single view asks `focused()`** (since 0.3.3): the id of the view that has the
+  keyboard, a control as well as a field, in that same last frame, and 0 (`NOBODY`) when none has.
 
   **A shortcut that moves the keyboard calls `focus(id)`** (since 0.2.39) — a find field after ⌘F, the
   editor of a tab just opened — and `focus_none()` puts it away. Either is recorded and applied by the

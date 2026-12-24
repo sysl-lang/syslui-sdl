@@ -530,6 +530,43 @@ end a_button_opens_no_keyboard_and_is_not_typed_into
 private struct Heard
     of: Buf[bool]
 
+// ## Who has the keyboard
+
+// A button, the field after it, nobody, an id no view has, and nobody again once the run is over.
+@test
+private focused_answers_the_view_the_last_frame_gave_the_keyboard()
+    val t = a_run()
+    val said: &Named = Named(buf())
+
+    assert_eq(focused(), NOBODY, "before run")
+    focus(1)
+    assert_eq(focused(), NOBODY, "asked for, and no frame has applied it")
+    play(three(), t, i ->
+        if i % 4 == 0
+            said.of.push(focused())
+
+            if i == 4 then focus_next()
+            if i == 8 then focus_none()
+            if i == 12 then focus(99)
+
+            // What was asked for is the next frame's.
+            said.of.push(focused())
+        i == 16
+    )
+
+    val v = said.of.view()
+
+    assert_eq(v.len, 8)
+    assert(v[0] == 1 && v[1] == 1, "the button")
+    assert(v[2] == 2 && v[3] == 2, "the view after it")
+    assert(v[4] == NOBODY && v[5] == NOBODY, "put away")
+    assert_eq(v[6], 99, "an id no view has claimed")
+    assert_eq(focused(), NOBODY, "after run")
+end focused_answers_the_view_the_last_frame_gave_the_keyboard
+
+private struct Named
+    of: Buf[int]
+
 // With no text made, the key itself is the Space.
 @test
 private space_presses_a_button_with_no_text_made_of_it()
