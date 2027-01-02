@@ -28,9 +28,13 @@ modifiers_of(mods: u16) -> Modifiers =
 // **The count is SDL's**, which applies the person's double-click time and a radius, starts again at
 // 1 for a press too late or too far from the last, and gives a finger the same count because a tap is
 // synthesised as a mouse button. Only the primary's is passed on: it is the only button that taps.
-mouse_down[C: Pointing](c: *C, b: MouseButton, x: int, y: int, clicks: int = 1)
+//
+// **`finger` is whether it was one**, which SDL says in the same event. The canvas has to know before the press,
+// because a finger that goes down may be about to scroll, and a mouse is not.
+mouse_down[C: Pointing](c: *C, b: MouseButton, x: int, y: int, clicks: int = 1, finger: bool = false)
     button_of(b) match
         Some(named) ->
+            if named == PointerButton.Primary then c.touched(finger)
             c.press(x, y, named)
             if named == PointerButton.Primary then c.counted(clicks)
         None -> ()

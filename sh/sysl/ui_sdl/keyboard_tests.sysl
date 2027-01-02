@@ -5,14 +5,14 @@ module sh.sysl.ui_sdl
 // the text is. `run` itself, on SDL's dummy video driver.
 
 import sh.sysl.ui.*
-import sh.sysl.sdl3.{HINT_VIDEO_DRIVER, MouseButton, mouse_button_event, push_event, set_hint}
+import sh.sysl.sdl3.{TOUCH_MOUSEID, HINT_VIDEO_DRIVER, MouseButton, mouse_button_event, push_event, set_hint}
 import sysl.buf.{Buf, buf}
 
 private const FIELD: int = 1
 private const OTHER: int = 2
 
-private click(x: int, y: int, down: bool) =
-    push_event(mouse_button_event(0, 0, MouseButton.Left, down, 1, f32(x), f32(y)))
+private click(x: int, y: int, down: bool, which: u32 = 0) =
+    push_event(mouse_button_event(0, which, MouseButton.Left, down, 1, f32(x), f32(y)))
 
 // Two fields and a button, each in a row of its own, run with `step` handed the number of each frame.
 // Answers how often the button was pressed.
@@ -111,3 +111,32 @@ private sdl_is_told_where_the_field_being_typed_in_is()
     assert(y2 >= 40 && y2 + h2 <= 80, s"in the second: ${y2} ${h2}")
     assert(h1 > 0 && h2 > 0)
 end sdl_is_told_where_the_field_being_typed_in_is
+
+// **SDL says in the event that a finger made it**, and a finger that goes down on a field may be scrolling.
+@test
+private a_finger_gives_a_field_the_keyboard_when_it_lifts()
+    val seen: Buf[bool] = buf()
+
+    val pressed = play(n ->
+        if n == 2 then click(20, 20, true, TOUCH_MOUSEID)
+        elif n == 5
+            seen.push(typing())
+            click(20, 20, false, TOUCH_MOUSEID)
+        elif n == 8
+            seen.push(typing())
+            seen.push(taking_text())
+            click(20, 100, true, TOUCH_MOUSEID)
+        elif n == 11
+            seen.push(typing())
+            click(20, 100, false, TOUCH_MOUSEID)
+        elif n == 14
+            seen.push(typing())
+            stop()
+    )
+
+    assert(!seen[0], "not while it is down")
+    assert(seen[1] && seen[2])
+    assert(seen[3], "a finger on the button has taken nothing yet")
+    assert(!seen[4], "and lifting it has")
+    assert_eq(pressed, 1)
+end a_finger_gives_a_field_the_keyboard_when_it_lifts

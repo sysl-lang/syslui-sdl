@@ -4,7 +4,7 @@ import sh.sysl.ui.*
 import sh.sysl.plutovg
 import sh.sysl.sdl3.{BlendMode, PixelFormat, Renderer, ScaleMode, Surface, GpuDevice, TextureAccess, Event, EventKind,
                      SystemTheme, init, create_window, create_gpu_renderer, gpu_device, poll_event, ticks_ns,
-                     mod_state, error, clipboard_text, set_clipboard_text, set_hint, system_theme, INIT_VIDEO,
+                     mod_state, error, clipboard_text, set_clipboard_text, set_hint, system_theme, INIT_VIDEO, TOUCH_MOUSEID,
                      WINDOW_HIDDEN, WINDOW_HIGH_PIXEL_DENSITY, WINDOW_INPUT_FOCUS, WINDOW_RESIZABLE, Window}
 import sh.sysl.sdl3.control.{Control, Pass, Request, Routed, listen}
 import sysl.buf.{Buf, buf}
@@ -724,11 +724,12 @@ run(a: &App) -> Result[unit, string]
                     elif follow_theme(kind, system_theme) then ()
 
                     // **A tap is a mouse button**, because SDL synthesises mouse events from touch
-                    // unless it is told otherwise — which is why nothing here handles a finger.
+                    // unless it is told otherwise, and says in the event that it did.
                     elif kind == EventKind.MouseButtonDown
                         mx = int(real(e.mouse_x()) * to_point)
                         my = int(real(e.mouse_y()) * to_point)
-                        mouse_down(&c, e.mouse_button(), mx, my, int(e.mouse_clicks()))
+                        mouse_down(&c, e.mouse_button(), mx, my, int(e.mouse_clicks()),
+                                   e.mouse_which() == TOUCH_MOUSEID)
                         down = c.down
                     elif kind == EventKind.MouseMotion
                         mx = int(real(e.mouse_x()) * to_point)
