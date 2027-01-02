@@ -3,5 +3,5 @@ github.com/sysl-lang/plutovg v0.2.10 sha256:304af0706fa1e1b52a81842bc5bcf2e9cd89
 github.com/sysl-lang/png v0.3.0 sha256:b4bac47dcfb13e93ccb53557446758b69ffb035044c6d9f66579cf0fd44967ac
 github.com/sysl-lang/sdl3 v0.3.33 sha256:0b60903d5427d8734e7829cf2f5ee764d5387dd5ca59962076da9662651b6413
 github.com/sysl-lang/skitter skitter/v0.5.0 sha256:5a526b8b0ba1e434568a9320b79ded259e96012d65eab8c154115e3e985303a1
-github.com/sysl-lang/syslui v0.3.4 sha256:d4e55724a7610f53274be093e86c5349cd549a5d1d9621b5ed9743677cdea90d
+github.com/sysl-lang/syslui v0.3.5 sha256:3ed111c0d771e67ec69749bbf60cb8a969c9bdf7f146a9638a1790aaae8f33cd
 github.com/sysl-lang/toml v0.3.0 sha256:0a7b7910fb7b2b17c06e11bca72fb74c871d0df03b7a2bb32101006ef2fd027a
