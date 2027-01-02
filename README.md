@@ -5,7 +5,7 @@ one driver, for a desktop and for a phone.**
 
 ```
 dependencies {
-  syslui-sdl { git = "github.com/sysl-lang/syslui-sdl", version = "0.3.5" }
+  syslui-sdl { git = "github.com/sysl-lang/syslui-sdl", version = "0.3.6" }
 }
 ```
 
@@ -209,6 +209,9 @@ does the window's part:
   presses a button once while a field goes on getting its repeats. An `on_event` that takes a key-up does not
   hide it, and a key it took going down never comes up.
 - **A window that loses the keyboard lets go of every key**, so no button stays pressed behind another window.
+- **The on-screen keyboard comes and goes when a press is let go**, never while it is held, so a window that
+  moves for the keyboard does not take a button out from under the finger. SDL is told where the field being
+  typed in is, which is what a phone moves the window by.
 - **A focused button opens no on-screen keyboard and no input method**, and `typing()` is false for it, as for
   a slider. A view of the program's own that takes the keyboard is taken to be typed into.
 - **A Space with no key behind it**, from an on-screen keyboard, is let go at once.

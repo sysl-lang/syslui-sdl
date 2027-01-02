@@ -1,0 +1,113 @@
+module sh.sysl.ui_sdl
+@tests
+
+// When SDL is asked for text, which on a phone is when its keyboard comes and goes, and where it is told
+// the text is. `run` itself, on SDL's dummy video driver.
+
+import sh.sysl.ui.*
+import sh.sysl.sdl3.{HINT_VIDEO_DRIVER, MouseButton, mouse_button_event, push_event, set_hint}
+import sysl.buf.{Buf, buf}
+
+private const FIELD: int = 1
+private const OTHER: int = 2
+
+private click(x: int, y: int, down: bool) =
+    push_event(mouse_button_event(0, 0, MouseButton.Left, down, 1, f32(x), f32(y)))
+
+// Two fields and a button, each in a row of its own, run with `step` handed the number of each frame.
+// Answers how often the button was pressed.
+private play(step: &Fn(int) -> unit) -> int
+    val first = signal("")
+    val second = signal("")
+    val pressed = signal(0)
+    val n = signal(0)
+
+    set_hint(HINT_VIDEO_DRIVER, "dummy")
+    run(app("keyboard", () -> column([
+        text_field(first, FIELD, 100).frame(200, 40),
+        text_field(second, OTHER, 100).frame(200, 40),
+        button("save", () -> pressed.set(pressed.read() + 1)).frame(200, 40)
+    ]), () -> 0u32, width = 200, height = 200, on_frame = dt ->
+        n.set(n.read() + 1)
+        step(n.read())
+    )).unwrap()
+
+    pressed.read()
+end play
+
+private taking_text() -> bool = live.unwrap().text_input_active()
+
+// **A press that takes the keyboard from a field leaves it up until the release**, since a window that moves
+// in between takes the button out from under the finger.
+@test
+private the_keyboard_stays_up_while_a_button_is_pressed()
+    val seen: Buf[bool] = buf()
+
+    val pressed = play(n ->
+        if n == 2
+            click(20, 20, true)
+            click(20, 20, false)
+        elif n == 5
+            seen.push(taking_text())
+            click(20, 100, true)
+        elif n == 9
+            seen.push(taking_text())
+            seen.push(typing())
+            click(20, 100, false)
+        elif n == 12
+            seen.push(taking_text())
+            stop()
+    )
+
+    assert(seen[0], "a field that was pressed is typed into")
+    assert(seen[1], "the button is held down, and the keyboard is still up")
+    assert(!seen[2], "though the field has lost it")
+    assert(!seen[3], "and the release puts it away")
+    assert_eq(pressed, 1)
+end the_keyboard_stays_up_while_a_button_is_pressed
+
+@test
+private the_keyboard_comes_up_when_the_press_on_a_field_is_let_go()
+    val seen: Buf[bool] = buf()
+
+    play(n ->
+        if n == 2 then click(20, 20, true)
+        elif n == 5
+            seen.push(taking_text())
+            click(20, 20, false)
+        elif n == 8
+            seen.push(taking_text())
+            stop()
+    )
+
+    assert(!seen[0], "not while it is held")
+    assert(seen[1])
+end the_keyboard_comes_up_when_the_press_on_a_field_is_let_go
+
+// **The place follows the keyboard from field to field.** One left where the first field was would slide the
+// window for the wrong one.
+@test
+private sdl_is_told_where_the_field_being_typed_in_is()
+    val seen: Buf[(int, int)] = buf()
+    val note: &Fn() -> unit = () ->
+        val (r, _) = live.unwrap().text_input_area().unwrap()
+
+        seen.push((int(r.y), int(r.h)))
+
+    play(n ->
+        if n == 2 then focus(FIELD)
+        elif n == 5
+            note()
+            focus(OTHER)
+        elif n == 8
+            note()
+            stop()
+    )
+
+    val (y1, h1) = seen[0]
+    val (y2, h2) = seen[1]
+
+    assert(y1 >= 0 && y1 + h1 <= 40, s"in the first row: ${y1} ${h1}")
+    assert(y2 >= 40 && y2 + h2 <= 80, s"in the second: ${y2} ${h2}")
+    assert(h1 > 0 && h2 > 0)
+end sdl_is_told_where_the_field_being_typed_in_is

@@ -192,7 +192,7 @@ stop()
 // The window `run` opened, while it is running — what a file dialog or a message box takes as its
 // parent. `None` before `run` has made it and after `run` has returned.
 window() -> Option[&Window] = live
-private var live: Option[&Window] = None
+private[ui_sdl] var live: Option[&Window] = None
 
 // Retitle the running window. `false` when there is none, or SDL refused.
 set_title(title: string) -> bool =
@@ -394,6 +394,17 @@ end apply_focus
 // taken to be typed into**, and so is an id no view has claimed yet.
 private[ui_sdl] takes_text(b: *Keyboard) -> bool = b.focus != NOBODY && !b.on_control()
 
+// Where the field being typed in was drawn, in the window's own units, `to_point` of which make a point.
+// `None` when it was not drawn, or is a view the toolkit does not know.
+private[ui_sdl] field_place(b: *Keyboard, to_point: real) -> Option[Rect]
+    for s in b.stops.last.view()
+        if s.id == b.focus && s.text
+            return Some(Rect(int(real(s.r.x) / to_point), int(real(s.r.y) / to_point),
+                             int(real(s.r.w) / to_point), int(real(s.r.h) / to_point)))
+
+    None
+end field_place
+
 // ## The loop
 
 // The application's share of a frame: how long the frame was, the application's own work, and whether
@@ -594,6 +605,9 @@ run(a: &App) -> Result[unit, string]
     // Whether SDL is making text of the keys, and for whom that was last settled.
     var texting = false
     var text_for = NOBODY
+
+    // Where SDL was last told the field being typed in is.
+    var told: Option[Rect] = None
 
     // Whether a frame has been drawn, and whether a focus request was left for the frame after the keys
     // that came before it.
@@ -810,7 +824,21 @@ run(a: &App) -> Result[unit, string]
         // phone needs the toolkit to answer a question rather than the other way round. On a desktop
         // both calls are harmless, and `start_text_input` is needed there anyway or SDL sends no
         // typed text at all. After `render` as well, before any event of the next frame.
-        if c.focus() != text_for || keyboard_taken != texting
+        //
+        // **Where the field is goes first**, because a phone slides the whole window until what is typed
+        // in is clear of the keyboard and of the status bar. Told nothing, SDL answers the window's top
+        // corner, which is under that bar, and everything is drawn a bar's height too low.
+        val place = if keyboard_taken then field_place(&c.board, to_point) else None
+
+        if place.is_some() && place != told
+            val at = place.unwrap()
+
+            window.set_text_input_area(sh.sysl.sdl3.rect(at.x, at.y, at.w, at.h), 0)
+            told = place
+
+        // **Not while the pointer is down**, because the keyboard coming or going can slide the window or
+        // change its size, and a button that moves between a press and its release is never tapped.
+        if !down && (c.focus() != text_for || keyboard_taken != texting)
             text_for = c.focus()
             texting = keyboard_taken
 
